@@ -1,0 +1,78 @@
+@import "@corecat/ui/styles.css";
+
+/* askcat's colour, cornflower, used two ways (the user's, 2026-12-18): surfaces in #6495ed (filled buttons, the person's own messages,
+   the logo's tile), small text in #4a72d8 (the name, emphasis, links), which reads on white (4.5:1). Lighter ones in the dark. */
+:root {
+  --primary: light-dark(#4a72d8, #8fb0f3);
+  --surface: light-dark(#6495ed, #5b86dc);
+  --action: light-dark(#6495ed, #8fb0f3);
+  --action-hover: light-dark(#4a72d8, #a9c4f6);
+  --selected: light-dark(#e3ebfb, #1e2940);
+}
+@theme inline { --color-surface: var(--surface); }
+
+@layer base { * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted-foreground) 40%, transparent) transparent; } }
+html, body { overscroll-behavior: none; }
+
+/* An answer as it's written: the last of it, a caret that blinks */
+.writing > :last-child::after { content: ""; display: inline-block; width: .5em; height: 1em; margin-left: 2px; vertical-align: -0.15em; background: currentColor; opacity: .5; animation: caret 1s steps(2) infinite; }
+/* (its first line's room from the start: "Thinking…" gives way to it with nothing dipping) */
+.writing { min-height: 1.625em; }
+@keyframes caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .writing > :last-child::after { animation: none; } }
+/* A message's own layout is its own: one changing (written, drawn whole) doesn't have the others laid out again */
+#turns > [data-turn] { contain: layout style; }
+/* (an answer being written: no question is edited) */
+#turns[data-busy] [data-edit] { display: none; }
+/* The conversation's bar, beside its column (48rem), not at the window's edge: room between them, more in a wider window, up to a limit. A
+   window too narrow for that leaves the column a little room at each side; a phone has none to leave */
+/* (--aside: the panel's width while it's there (Chat.tsx), over the conversation's right, which lies half of that to the left then: what's left is measured without it) */
+@property --aside { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.chat-scroll > [data-scroll-thumb], .chat-marks { --half: calc(50% - var(--aside) / 2); right: calc(var(--aside) / 2 + max(0px, var(--half) - 24rem - clamp(2.5rem, (var(--half) - 24rem) * .6, 10rem))); }
+@media (min-width: 600px) and (min-height: 500px) { .chat-column { width: min(48rem, 100% - var(--aside) - 28px); } }
+/* (the panel coming or going: the conversation, its bar with it; turned round on its way, from where it is. Else all of it at once, as the window is) */
+.chat-slide[data-moving] { transition: transform .36s cubic-bezier(.3, .6, .2, 1); }
+.chat-slide[data-moving] .chat-column { transition: width .36s cubic-bezier(.3, .6, .2, 1); }
+/* (back: once the panel is nearly gone, not under it) */
+.chat-slide[data-moving=back], .chat-slide[data-moving=back] .chat-column, .chat-slide[data-moving=back] .chat-marks, .chat-slide[data-moving=back] .chat-scroll > [data-scroll-thumb] { transition-delay: .07s !important; }
+.chat-slide[data-moving] .chat-scroll > [data-scroll-thumb], .chat-slide[data-moving] .chat-marks { transition: right .36s cubic-bezier(.3, .6, .2, 1), opacity .3s; }
+/* The glass that comes down from its button to be the panel's search box (FindPane.tsx): its circle drawn round it as it leaves */
+.find-soul { background: var(--card); animation: soul-ring .16s ease-out; }
+@keyframes soul-ring { from { background: transparent; border-color: transparent; box-shadow: none; } }
+/* A milestone's mark: beside the bar, never under its thumb, in askcat's colour, deep enough to stand out from the page and the thumb (3:1 and
+   over). A phone: at the edge, as wide as the column's margin lets it be, with a ring of the page's own round it */
+/* (a mouse is on it only where it's drawn: the bar beside it is the bar's. Larger under the pointer, from its middle, so its edge never flickers. A finger, with no
+   pointer so fine, has a little more, halfway to the next at most) */
+.chat-mark { right: 11px; width: 12px; height: 5px; translate: 0 -50%; background: light-dark(#2f55b8, #a9c4f6); box-shadow: 0 0 0 1.5px var(--background); transition: scale .15s ease-out; }
+.chat-mark:hover, .chat-mark[data-on] { scale: 1.4; }
+@media (pointer: coarse) { .chat-mark::before { content: ""; position: absolute; inset: calc(2.5px - var(--up)) -3px calc(2.5px - var(--down)) -14px; } }
+@media not all and (min-width: 600px) and (min-height: 500px) { .chat-marks { width: 16px; } .chat-mark { right: 3px; width: 10px; } }
+/* (the tree's own room below its rows is after the Trash instead: ChatList's #list-end) */
+#chat-list [role=tree] > [aria-hidden]:last-child { display: none; }
+/* The search at the side's head (SearchBox.tsx; as bibcat's and dbcat's): it opens a little past its width and back; it closes gliding,
+   the words gone first, and gives a squish as it stops. Open, it lies where the name was */
+input[type="search"]::-webkit-search-cancel-button { display: none; }
+.search-box { --spring: cubic-bezier(.34, 1.45, .55, 1); width: 32px; translate: 0 -50%; transition: width .24s cubic-bezier(.3, .8, .4, 1), border-color .15s, background-color .15s, box-shadow .15s; }
+.search-box[data-search=open] { width: calc(100% - 56px); transition: width .32s var(--spring), border-color .15s, background-color .15s, box-shadow .15s; }
+.search-box .search-words { opacity: 0; transition: opacity .12s; }
+.search-box[data-search=open] .search-words { opacity: 1; transition: opacity .15s .12s; }
+.search-box[data-settle] { animation: search-settle .3s ease-out; }
+@keyframes search-settle { 0% { transform: scale(1); } 35% { transform: scale(.86, 1.08); } 65% { transform: scale(1.06, .96); } 100% { transform: scale(1); } }
+[data-side-head] > [data-rail-label] { transition: opacity .18s; }
+[data-side-head]:has(.search-box[data-search=open]) > [data-rail-label] { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .search-box, .search-box[data-search=open] { transition: none; } .search-box[data-settle] { animation: none; } }
+/* Text picked in the person's own bubble: a little darker than the bubble, so it shows */
+[data-mine]::selection, [data-mine] *::selection { background: color-mix(in srgb, var(--surface) 62%, black); color: #fff; }
+/* Words found in the chat (the panel beside it): all of them, and the one gone to; and in the panel's list */
+.find-mark { background: color-mix(in srgb, #f5c542 45%, transparent); color: inherit; border-radius: 2px; }
+::highlight(askcat-find) { background-color: color-mix(in srgb, #f5c542 45%, transparent); }
+::highlight(askcat-find-now) { background-color: #f5a623; color: #000; }
+/* Formulas in a quote: in the colour of the words beside them, rules, roots and all, whatever colour they had or ask for; one of its own line keeps to the line's beginning. What
+   doesn't fit fades out at the edge */
+.math-text .katex { font-size: 1.08em; }
+.math-text .katex, .math-text .katex * { color: inherit !important; border-color: currentColor !important; background-color: transparent !important; }
+.math-text .katex svg { fill: currentColor !important; stroke: currentColor; }
+.math-text .katex-display { margin: 0; text-align: left; overflow: visible; }
+.math-text .katex-display > .katex { text-align: left; white-space: nowrap; }
+.math-text[data-cut=x] { mask-image: linear-gradient(to right, black calc(100% - 2.5em), transparent); }
+.math-text[data-cut=y] { mask-image: linear-gradient(to bottom, black calc(100% - 1.4em), transparent); }

@@ -1,0 +1,151 @@
+"""OpenAI's Chat Completions, and every service and local server that speaks it: OpenAI, Gemini's compatible endpoint, Mistral,
+DeepSeek, xAI, Groq; Ollama, LM Studio, vLLM, llama.cpp's server. `base` is the address up to and with its /v1."""
+import json
+import re
+
+from .base import Provider, ProviderError, new_id, sse
+
+# (what askcat passes on as given: the rest of a request is left out, so nothing a provider might refuse goes by accident)
+LEVELS = re.compile(r'(^o[134](-|$)|gpt-5|gpt-oss|deepseek-r|grok-[34]|qwen3|magistral)', re.I)
+PASSED = ('messages', 'tools', 'tool_choice', 'temperature', 'top_p', 'max_tokens', 'max_completion_tokens', 'stop', 'seed',
+          'presence_penalty', 'frequency_penalty', 'response_format', 'parallel_tool_calls', 'reasoning_effort', 'user')
+
+
+class OpenAI(Provider):
+    kind = 'openai'
+
+    def headers(self) -> dict:
+        return {'Authorization': f'Bearer {self.key}'} if self.key else {}
+
+    async def models(self) -> list[dict]:
+        r = await self._send('GET', '/models', headers=self.headers())
+        try:
+            data = r.json().get('data') or []
+        except (ValueError, AttributeError):
+            raise ProviderError(502, f'{self.label} gave no list of models') from None
+        def one(m):
+            out = {'id': m['id'], 'name': m.get('name') or m['id']}
+            if isinstance(m.get('supported_parameters'), list) and 'tools' not in m['supported_parameters']:  # (some services say what each takes)
+                out['no_tools'] = True
+            arch = m.get('architecture') if isinstance(m.get('architecture'), dict) else {}
+            if isinstance(arch.get('input_modalities'), list):  # (and what it reads and makes)
+                out['input'] = [x for x in arch['input_modalities'] if isinstance(x, str)]
+            if isinstance(arch.get('output_modalities'), list):
+                out['output'] = [x for x in arch['output_modalities'] if isinstance(x, str)]
+            return out
+        return sorted((one(m) for m in data if isinstance(m, dict) and m.get('id')), key=lambda m: m['id'])
+
+    async def stream(self, req: dict):
+        if responses_only(req['model']):
+            async for c in responses_stream(self, req):
+                yield c
+            return
+        body = {k: req[k] for k in PASSED if k in req}
+        body.update(model=req['model'], stream=True, stream_options={'include_usage': True})
+        # (reasoning at a level: OpenAI's reasoning_effort, which Ollama's compatible endpoint takes too, for the models that take levels)
+        if req.get('think') in ('low', 'medium', 'high') and 'reasoning_effort' not in body and LEVELS.search(req['model']):
+            body['reasoning_effort'] = req['think']
+        r = await self._stream('/chat/completions', body, self.headers())
+        try:
+            async for _, data in sse(r):
+                if data.strip() == '[DONE]':
+                    break
+                try:
+                    c = json.loads(data)
+                except ValueError:
+                    continue
+                if isinstance(c, dict) and c.get('error'):
+                    e = c['error']
+                    raise ProviderError(502, f"{self.label}: {e.get('message', e) if isinstance(e, dict) else e}")
+                if isinstance(c, dict):
+                    c.setdefault('id', new_id())
+                    # (reasoning, as each server names it: DeepSeek's and vLLM's reasoning_content, Ollama's and others' reasoning)
+                    for ch in c.get('choices') or []:
+                        d = ch.get('delta') or {}
+                        if d.get('reasoning') and not d.get('reasoning_content') and isinstance(d['reasoning'], str):
+                            d['reasoning_content'] = d.pop('reasoning')
+                    yield c
+        finally:
+            await r.aclose()
+
+
+
+# ---------- OpenAI's Responses API: the models that answer only there (Codex's) ----------
+# A Chat Completions request translated to it (messages as input items: tool calls and their results too; tools; the instructions from
+# system messages), its stream back as Chat Completions chunks (text, tool calls, why it stopped, usage).
+
+def responses_only(model: str) -> bool:
+    return 'codex' in model.lower()
+
+
+def _text(content) -> str:
+    if isinstance(content, str) or content is None:
+        return content or ''
+    return ''.join(p.get('text', '') for p in content if isinstance(p, dict))
+
+
+def to_responses(req: dict) -> dict:
+    items, instructions = [], []
+    for m in req.get('messages') or []:
+        role = m.get('role')
+        if role in ('system', 'developer'):
+            instructions.append(_text(m.get('content')))
+        elif role == 'tool':
+            items.append({'type': 'function_call_output', 'call_id': m.get('tool_call_id', ''), 'output': _text(m.get('content'))})
+        elif role == 'assistant':
+            if _text(m.get('content')):
+                items.append({'role': 'assistant', 'content': _text(m.get('content'))})
+            for tc in m.get('tool_calls') or []:
+                f = tc.get('function') or {}
+                items.append({'type': 'function_call', 'call_id': tc.get('id', ''), 'name': f.get('name', ''), 'arguments': f.get('arguments') or '{}'})
+        elif role == 'user':
+            items.append({'role': 'user', 'content': _text(m.get('content'))})
+    out = {'model': req['model'], 'input': items, 'stream': True, 'store': False}
+    if instructions:
+        out['instructions'] = '\n\n'.join(instructions)
+    tools = [t['function'] for t in req.get('tools') or [] if t.get('type') == 'function' and t.get('function')]
+    if tools:
+        out['tools'] = [{'type': 'function', 'name': f['name'], 'description': f.get('description', ''), 'parameters': f.get('parameters') or {'type': 'object', 'properties': {}}} for f in tools]
+    if req.get('max_completion_tokens') or req.get('max_tokens'):
+        out['max_output_tokens'] = req.get('max_completion_tokens') or req.get('max_tokens')
+    if req.get('think'):
+        out['reasoning'] = {'summary': 'auto', **({'effort': req['think']} if req['think'] in ('low', 'medium', 'high') else {})}
+    return out
+
+
+async def responses_stream(p: 'OpenAI', req: dict):
+    from .base import chunk
+    r = await p._stream('/responses', to_responses(req), p.headers())
+    id, model, calls, finish = new_id(), req['model'], {}, 'stop'
+    try:
+        yield chunk(id, model, {'role': 'assistant', 'content': ''})
+        async for event, data in sse(r):
+            try:
+                e = json.loads(data)
+            except ValueError:
+                continue
+            kind = e.get('type') or event
+            if kind == 'response.output_text.delta' and e.get('delta'):
+                yield chunk(id, model, {'content': e['delta']})
+            elif kind == 'response.reasoning_summary_text.delta' and e.get('delta'):
+                yield chunk(id, model, {'reasoning_content': e['delta']})
+            elif kind == 'response.output_item.added' and (e.get('item') or {}).get('type') == 'function_call':
+                it = e['item']
+                n = calls[it.get('id')] = len(calls)
+                finish = 'tool_calls'
+                yield chunk(id, model, {'tool_calls': [{'index': n, 'id': it.get('call_id', ''), 'type': 'function', 'function': {'name': it.get('name', ''), 'arguments': ''}}]})
+            elif kind == 'response.function_call_arguments.delta' and e.get('item_id') in calls:
+                yield chunk(id, model, {'tool_calls': [{'index': calls[e['item_id']], 'function': {'arguments': e.get('delta', '')}}]})
+            elif kind in ('response.completed', 'response.incomplete'):
+                resp = e.get('response') or {}
+                if kind == 'response.incomplete':
+                    finish = 'length'
+                u = resp.get('usage') or {}
+                yield chunk(id, model, finish=finish)
+                yield chunk(id, model, usage={'prompt_tokens': u.get('input_tokens', 0), 'completion_tokens': u.get('output_tokens', 0), 'total_tokens': u.get('total_tokens', 0)})
+                break
+            elif kind in ('response.failed', 'error'):
+                err = (e.get('response') or {}).get('error') or e.get('error') or e
+                raise ProviderError(502, f"{p.label}: {err.get('message', 'failed') if isinstance(err, dict) else err}")
+    finally:
+        await r.aclose()

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Where a figure the model wrote as code is drawn (Figure.tsx). askcat puts this page in a frame with sandbox="allow-scripts" and nothing more, so it has an origin of its own: no cookies, no storage, nothing of askcat's page.
+     The code itself goes in a second frame inside it, made of text (srcdoc), so this page's policy is the code's too, and holds where the code goes as well: nothing is fetched, no address is gone to, by a script, a form, a link or a frame.
+     What comes back is told on only in the few shapes below, and askcat's page takes each as a stranger's. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src 'none'; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Figure</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden; background: transparent } iframe { display: block; width: 100%; height: 100%; border: 0 }</style>
+</head>
+<body>
+<script>
+(() => {
+  let inner = null
+  const up = (m, pass) => parent.postMessage(m, '*', pass || [])
+  const text = (x, most) => (typeof x === 'string' ? x.slice(0, most) : '')
+  addEventListener('message', (e) => {
+    const m = e.data
+    if (!m || typeof m !== 'object') return
+    if (e.source === parent) {
+      if (m.k === 'draw' && typeof m.doc === 'string' && !inner) {
+        inner = document.createElement('iframe')
+        inner.setAttribute('sandbox', 'allow-scripts'); inner.setAttribute('aria-label', text(m.title, 300)); inner.srcdoc = m.doc
+        inner.addEventListener('load', () => inner.contentWindow.postMessage({ k: 'fonts', fonts: m.fonts || [] }, '*'), { once: true })
+        document.body.append(inner)
+      } else if (inner && (m.k === 'ping' || m.k === 'give')) inner.contentWindow.postMessage(m, '*')
+    } else if (inner && e.source === inner.contentWindow) {
+      if (m.k === 'height') { if (Number.isFinite(m.h)) up({ k: 'height', h: +m.h }) }
+      else if (m.k === 'error') up({ k: 'error', message: text(m.message, 400) })
+      else if (m.k === 'ready' || m.k === 'pong') up({ k: m.k })
+      else if (m.k === 'given' && Number.isFinite(m.n)) up({ k: 'given', n: m.n, svg: text(m.svg, 8e6), png: m.png instanceof ArrayBuffer && m.png.byteLength < 4e7 ? m.png : null })
+    }
+  })
+  up({ k: 'here' })
+})()
+</script>
+</body>
+</html>

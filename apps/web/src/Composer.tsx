@@ -1,0 +1,260 @@
+// The message box: what's asked about (words quoted from the chat), the files with it (from this computer, from dbcat, or one of the chat's
+// own again), the words; the model, and how much of its reasoning is asked for. It keeps its own words: typing draws nothing of the chat.
+import { ButtonMenu } from '@corecat/ui/components/button-menu'
+import { Button } from '@corecat/ui/components/button'
+import { ChoiceMenu, type Choice } from '@corecat/ui/components/choice-menu'
+import { cn } from 'cn'
+import { DbcatLogo, pickFile } from '@corecat/ui/drive'
+import { transitions } from '@corecat/ui/motion'
+import { ArrowUp, AudioLines, ChevronDown, Eye, FileText, ImageIcon, LibraryBig, Music, Paperclip, Square, Type, Video, WifiOff } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import { toast } from 'sonner'
+import { isImageModel, madeFile, PRESETS, type Level, type Model, type Stop, type Mode, type WebMode } from './api'
+import { boxHas, chatsNow, draw, holdFiles, send, takeBack, type Chat } from './chats'
+import { FileChip } from './FileChip'
+import { ModePicker } from './Permits'
+import { files as storage, idOf, useKnown, type Attached } from './files'
+import { t } from './i18n'
+import { QuoteChip } from './Messages'
+import { usePhone } from './compact'
+import { WebPicker } from './WebSteps'
+import { focusLost, toBox, useMenuFocus } from './menuFocus'
+import { WorkSwitch } from './Work'
+import { LEVEL_WORD, LevelCover, Reasoning, type Grab } from './Reasoning'
+import { canTake, modelName, modelOf, parts, suited, unreachable, useModels, useOnline } from './models'
+import { openSettings } from './ui'
+
+/** The row's width (px) that takes everything in it, the pill at its longest and a model's name cut short */
+const ROOMY = 584
+
+/** What a model does, as marks after its name, each in its own column (corecat's marks: null, an empty place): answers in text; sees
+ *  pictures, hears sound, watches video, reads files (as they are); makes pictures; can't be reached now */
+function marksOf(x: Model, on: boolean) {
+  const ins = new Set(x.input ?? ['text', ...(x.vision ? ['image'] : [])]), makes = isImageModel(x) || !!x.output?.includes('image')
+  // (answers in text: what it says it puts out; not said, a chat model does, a picture model doesn't)
+  const writes = x.output ? x.output.includes('text') : !makes
+  return [
+    writes ? { icon: Type, label: t('answersText') } : null,
+    ins.has('image') ? { icon: Eye, label: t('seesPictures') } : null,
+    ins.has('audio') ? { icon: AudioLines, label: t('hearsSound') } : null,
+    ins.has('video') ? { icon: Video, label: t('seesVideo') } : null,
+    ins.has('file') ? { icon: FileText, label: t('readsFiles') } : null,
+    makes ? { icon: ImageIcon, label: t('makesPictures') } : null,
+    unreachable(x, on) ? { icon: WifiOff, label: t('offline') } : null,
+  ]
+}
+
+function ModelPicker({ value, slim = false, onChange }: { /** a narrow row: its name alone */ slim?: boolean; value: string; onChange: (id: string) => void }) {
+  const m = useModels(), on = useOnline(), back = useMenuFocus()
+  const options: Choice<string>[] = m.models.map((x) => {
+    const { source, name } = parts(x.id)
+    const server = m.sources.some((s) => s.name === source)
+    return { value: x.id, label: modelName(x.id), group: server ? t('serverModels') : t('myModels', { name: source }),
+      marks: marksOf(x, on), ...(unreachable(x, on) && { disabled: true, hint: t('offlineHint') }) }
+  })
+  // (each provider with no key yet: picking it opens Settings to add one)
+  const have = new Set(m.providers.map((p) => p.base))
+  for (const p of PRESETS) if (p.id !== 'other' && !have.has(p.base)) options.push({ value: `add:${p.id}`, label: p.label, group: t('externalModels'), hint: t('addKeyFor') })
+  const now = m.models.some((x) => x.id === value) ? modelOf(m, value) : m.models.length ? modelOf(m, value) : undefined
+  const label = now ? modelName(now.id) : m.loading ? t('modelsLoading') : m.models.length ? t('pickModel') : t('noModels')
+  const pick = (id: string) => { if (id.startsWith('add:')) openSettings(id.slice(4)); else onChange(id) }
+  return (
+    <ChoiceMenu fit side="top" label={t('model')} value={value} options={options} onChange={pick}>
+      <button {...back} type="button" id="model" title={label} className={cn('hover:bg-selected/60 data-[state=open]:bg-selected text-muted-foreground hover:text-foreground flex h-8 max-w-[50vw] min-w-8 shrink items-center gap-1.5 rounded-full text-[13px] font-medium transition-colors outline-none', slim ? 'px-2' : 'px-3')}>
+        <span className="truncate">{label}</span>
+        {!slim && <ChevronDown className="ml-auto size-3.5 shrink-0 opacity-70" />}
+      </button>
+    </ChoiceMenu>
+  )
+}
+
+
+/** Another model for this one prompt, in place of the one that would take it */
+function UseAnother({ value, options, onChange }: { value: string; options: Choice<string>[]; onChange: (id: string) => void }) {
+  const back = useMenuFocus()
+  return <ChoiceMenu fit side="top" label={t('useAnother')} value={value} onChange={onChange} options={options}><button {...back} type="button" id="use-another" className="text-primary hover:underline">{t('useAnother')}</button></ChoiceMenu>
+}
+
+/** How wide a word is in the row (13px, the page's font) */
+const widths = new Map<string, number>()
+let pen: CanvasRenderingContext2D | null = null
+function textWidth(word: string) {
+  if (!widths.has(word)) {
+    pen ??= document.createElement('canvas').getContext('2d')
+    if (!pen) return word.length * 13
+    pen.font = `13px ${getComputedStyle(document.body).fontFamily}`
+    const w = Math.ceil(pen.measureText(word).width) + 2
+    if (document.fonts.status !== 'loaded') return w // (its font on its way: measured again)
+    widths.set(word, w)
+  }
+  return widths.get(word)!
+}
+
+export type ComposerHandle = { /** a question about these words */ quote: (words: string) => void; /** asked as it is */ send: (words: string) => void }
+type Props = { ref: Ref<ComposerHandle>; chat: Chat | null; /** the chat gone to (one moved to the trash as it's shown still is it: the focus stays in the list, for Ctrl+Z) */ at: string | null; /** stops the answer being written (none is: undefined) */ stop?: Stop; model: string; onModel: (id: string) => void; think: Level | false; onThink: (to: Level | false) => void; web: WebMode; onWeb: (to: WebMode) => void; /** how far the model may act by itself */ mode: Mode; onMode: (to: Mode) => void; /** whether the chat has a workspace (undefined: a temporary one has none) */ work: boolean | undefined; onWork: (to: boolean) => void }
+export function Composer({ ref, chat, at, stop, model: usable, onModel, think, onThink, web, onWeb, mode, onMode, work, onWork }: Props) {
+  const m = useModels(), field = useRef<HTMLTextAreaElement>(null), phone = usePhone()
+  // (no room for the reasoning's pill of four beside the rest of the row: the phone's way, in a window too)
+  const row = useRef<HTMLDivElement>(null), [small, setSmall] = useState(false), [wide, setWide] = useState(1e4), tight = phone || small
+  useLayoutEffect(() => {
+    const look = () => { setWide(row.current!.clientWidth); setSmall(row.current!.clientWidth < ROOMY) }
+    const seen = new ResizeObserver(look)
+    look(); seen.observe(row.current!)
+    return () => seen.disconnect()
+  }, [])
+  // (a phone: the reasoning's level being chosen, over the row; `grab`: by a finger, still down)
+  const [levels, setLevels] = useState<{ grab?: Grab } | null>(null), asking = useRef(false)
+  const [text, setText] = useState(''), [quote, setQuote] = useState('')
+  // (files for the next message: being put on the server, then there)
+  const [attached, setAttached] = useState<(Attached & { busy?: boolean })[]>([]), picker = useRef<HTMLInputElement>(null)
+  const addFiles = (list: FileList | File[]) => {
+    for (const f of [...list]) {
+      const key = `up-${crypto.randomUUID()}`
+      setAttached((x) => [...x, { node: key, name: f.name || 'pasted.png', type: f.type, size: f.size, busy: true }])
+      void storage.upload(f, { name: f.name || `pasted ${new Date().toISOString().slice(0, 19).replace(/:/g, '.')}.png` }).then(
+        (n) => { const c = chatsNow(), temp = c.tempNew || (!!c.temp && c.open === c.temp.id); if (!('joined' in n)) void madeFile(n.id, temp).then(() => { if (temp) holdFiles([n.id]) }); setAttached((x) => x.map((a) => (a.node === key ? { node: n.id, name: n.name, type: n.type ?? f.type, size: n.size ?? f.size, own: true, ...(f.type.startsWith('image/') && { local: URL.createObjectURL(f) }) } : a))) },
+        (e: Error) => { toast.error(e.message); setAttached((x) => x.filter((a) => a.node !== key)) },
+      )
+    }
+  }
+  const fromDrive = async () => {
+    const got = await pickFile({ several: true, title: t('attachFromDrive'), ok: t('attach') })
+    if (got) setAttached((x) => [...x, ...got.filter((n) => n.kind === 'file').map((n) => ({ node: n.id, name: n.name, type: n.type ?? '', size: n.size ?? 0 }))])
+  }
+  const mention = (f: Attached) => { setAttached((x) => (x.some((a) => a.node === f.node) ? x : [...x, f])); field.current?.focus() }
+  // (the files this chat has had, the latest first)
+  const known = useKnown()
+  const used = useMemo(() => [...new Map((chat?.turns ?? []).flatMap((x) => x.files ?? []).map((f) => [idOf(f.node), f])).values()].reverse(), [chat?.turns.length, chat?.id, stop, known])
+  useEffect(() => { setText(''); setQuote(''); setAttached([]); field.current?.focus() }, [at])
+  // (held on the server while it's here: the chat that had it may be deleted elsewhere)
+  useEffect(() => { boxHas(attached.filter((a) => !a.busy).map((a) => a.node)) }, [attached])
+  // (a file waiting in an ended temporary chat's box is gone with it)
+  useEffect(() => { const off = () => setAttached((x) => x.filter((a) => !a.own)); addEventListener('askcat:temp-over', off); return () => removeEventListener('askcat:temp-over', off) }, [])
+  useLayoutEffect(() => {
+    const f = field.current
+    if (!f) return
+    f.style.height = 'auto'
+    f.style.height = `${Math.min(f.scrollHeight, 240)}px`
+  }, [text])
+  const drawing = isImageModel(m.models.find((x) => x.id === usable))
+  // (what's attached that the model can't take: who answers this one instead. `by`: another, picked for it here)
+  const [by, setBy] = useState<string | null>(null), other = drawing ? null : suited(usable, attached.filter((a) => !a.busy), by), others = other ? m.models.filter((x) => !unreachable(x) && !isImageModel(x) && canTake(x, other.missing)) : []
+  const what = other && t(other.missing.length > 1 ? 'picturesAndSounds' : other.missing[0] === 'audio' ? 'sounds' : 'pictures')
+  useEffect(() => { if (!attached.length) setBy(null) }, [attached.length])
+  // (an answer being written: what's sent interrupts it (chats.ts's interrupt). One at a time, while something's asked first)
+  const go = async (words = text.trim(), own = true) => {
+    if (asking.current) return
+    asking.current = true
+    try { await sendNow(words, own) } finally { asking.current = false }
+  }
+  const sendNow = async (words: string, own: boolean) => {
+    const with_ = own ? attached : []
+    if ((!words && !with_.length) || !usable || with_.some((a) => a.busy)) return
+    const model = usable
+    const now = modelOf(m, model)
+    // (an external model that can't be reached now: not sent; one of the server's own suggested)
+    if (unreachable(now)) { toast.error(t('offlineSend', { name: modelName(model) })); return }
+    if (drawing) draw(words, model, chat?.id ?? null)
+    else send(words, model, chat?.id ?? null, think, with_.map(({ busy: _, local: __, ...a }) => a), own && quote ? quote : undefined, own ? by : null)
+    if (own) { setText(''); setAttached([]); setQuote(''); setBy(null) }
+  }
+  useImperativeHandle(ref, () => ({ quote: (words) => { setQuote(words.slice(0, 4000)); field.current?.focus() }, send: (words) => { void go(words, false); toBox() } }))
+  // (the answer over while its Stop had the focus: the button goes, the focus back to the box)
+  const onStop = useRef(false)
+  const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !e.repeat) { e.preventDefault(); void go() }
+  }
+  const ready = (!!text.trim() || attached.length > 0) && !!usable && !attached.some((a) => a.busy)
+  // (a narrow row: what gives way, so that Send is never pushed out and the model's name stays, only if what's in it doesn't fit: first the workspace's switch, into the menu beside it, then the reasoning's name (its icon
+  // stays, lit when it's on), then the room between, the buttons' own, last the chat's files)
+  const named = Math.min(textWidth(usable ? modelName(usable) : t('pickModel')), 110)
+  const takes = (reasons: number, model: number, files: boolean, gap: number, button = 32, sw = !drawing) => {
+    const n = 2 + (files ? 1 : 0) + (m.web && !drawing ? 2 : !drawing && work ? 1 : 0) + (sw ? 1 : 0) // (the round buttons)
+    return n * (button + gap) + model + reasons + 2 * gap + (stop && ready ? 72 + gap : 36)
+  }
+  const files = used.length > 0, said = 44 + textWidth(t(think ? LEVEL_WORD[think] : 'reasoning')), tucked = tight && !drawing && (m.web || !!work) && takes(said, named + 44, files, 4) > wide, sw = !drawing && !tucked
+  const bare = tight && !drawing && takes(said, named + 44, files, 4, 32, sw) > wide, close = bare && takes(32, named + 44, files, 4, 32, sw) > wide
+  const slim = close && takes(32, named + 44, files, 0, 32, sw) > wide, noFiles = slim && takes(28, named + 16, files, 0, 28, sw) > wide
+  const workNo = work === undefined ? t('workNotTemp') : modelOf(m, usable)?.no_tools ? t('modeUnable') : undefined
+  useEffect(() => { if (!tight || drawing) setLevels(null) }, [tight, drawing])
+  return (
+    <div className="chat-column mx-auto w-full max-w-3xl px-4 pb-4">
+      <motion.div layout transition={transitions.base} className="bg-card focus-within:border-primary/60 flex flex-col gap-1 rounded-2xl border p-2 shadow-xs transition-colors" id="composer"
+        onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
+        onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files) } }}>
+        <AnimatePresence initial={false}>
+          {attached.length > 0 && (
+            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="overflow-hidden">
+              <div className="flex flex-wrap gap-1.5 px-1 pt-1" id="attached">
+                {attached.map((a) => <FileChip key={a.node} f={a} busy={a.busy} onRemove={() => setAttached((x) => x.filter((y) => y.node !== a.node))} />)}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <AnimatePresence initial={false}>
+          {other && (
+            <motion.div key="other" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="overflow-hidden">
+              <p className="text-muted-foreground flex flex-wrap items-center gap-x-1.5 px-2 pt-1 text-xs break-keep" id="other-model" role="status" data-to={other.to ?? ''}>
+                <span>{other.to ? t('otherAnswers', { name: modelName(usable), to: modelName(other.to), what: what! }) : t('noneAnswers', { name: modelName(usable), what: what! })}</span>
+                {others.length > (other.to ? 1 : 0) && (
+                  <UseAnother value={other.to ?? ''} onChange={setBy} options={others.map((x) => ({ value: x.id, label: modelName(x.id), group: m.sources.some((s) => s.name === parts(x.id).source) ? t('serverModels') : t('myModels', { name: parts(x.id).source }) }))} />
+                )}
+              </p>
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <AnimatePresence initial={false}>
+          {quote && (
+            <motion.div key="quote" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="overflow-hidden">
+              <QuoteChip text={quote} onRemove={() => { setQuote(''); field.current?.focus() }} />
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <textarea ref={field} id="ask" rows={1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={keys} placeholder={drawing ? t('drawPlaceholder') : t('placeholder')}
+          onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files) } }}
+          className="placeholder:text-muted-foreground max-h-60 min-h-9 resize-none bg-transparent px-2 py-1.5 text-[15px] outline-none" />
+        <div className="relative" id="composer-row" ref={row}>
+        <div className={cn('flex min-w-0 items-center', close ? 'gap-0' : 'gap-1', slim && '[&_button:not(#model,#send,#stop,#think-level)]:w-7')} inert={!!levels}>
+          <input ref={picker} type="file" multiple hidden id="attach-input" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
+          <Button size="icon-sm" variant="ghost" className="shrink-0 rounded-full" aria-label={t('attachFromComputer')} title={t('attachFromComputer')} id="attach" onClick={() => picker.current?.click()}><Paperclip /></Button>
+          <Button size="icon-sm" variant="ghost" className="shrink-0 rounded-full" aria-label={t('attachFromDrive')} title={t('attachFromDrive')} id="attach-drive" onClick={() => void fromDrive()}><DbcatLogo /></Button>
+          <AnimatePresence initial={false}>
+            {files && !noFiles && (
+              <motion.div key="library" initial={{ opacity: 0, width: 0 }} animate={{ opacity: 1, width: 'auto' }} exit={{ opacity: 0, width: 0 }} transition={transitions.base} className="shrink-0 overflow-hidden">
+                <ButtonMenu label={t('chatFiles')} items={used.map((f) => ({ label: f.name.length > 48 ? `${f.name.slice(0, 45)}…` : f.name, icon: f.type.startsWith('image/') ? ImageIcon : f.type.startsWith('audio/') ? Music : FileText, run: () => mention(f) }))}>
+                  <Button size="icon-sm" variant="ghost" className="rounded-full" aria-label={t('chatFiles')} title={t('chatFiles')} id="library"><LibraryBig /></Button>
+                </ButtonMenu>
+              </motion.div>
+            )}
+          </AnimatePresence>
+          {m.web && !drawing && <WebPicker value={web} onChange={onWeb} unable={!!modelOf(m, usable)?.no_tools} />}
+          {!drawing && !tucked && <WorkSwitch on={!!work} onChange={onWork} unable={workNo} />}
+          {(m.web || work) && !drawing && <ModePicker workspace={tucked && !workNo ? { on: !!work, onChange: onWork } : undefined} value={mode} allowed={chat?.allowed ?? []} onChange={onMode} onTakeBack={(x) => chat && takeBack(chat.id, x)} unable={!!modelOf(m, usable)?.no_tools} />}
+          <ModelPicker value={usable} slim={slim} onChange={onModel} />
+          {/* (what the model can do: the one fades out as the other fades in, the room each takes going along) */}
+          <AnimatePresence initial={false} mode="popLayout">
+            {drawing ? (
+              <motion.span key="drawing" id="drawing" layout="position" layoutDependency={drawing} initial={{ opacity: 0, width: 0 }} animate={{ opacity: 1, width: 'auto' }} exit={{ opacity: 0, width: 0 }} transition={transitions.base}
+                className="text-primary flex shrink-0 items-center gap-1 overflow-hidden px-2 text-[13px] whitespace-nowrap"><ImageIcon className="size-3.5 shrink-0" />{t('drawing')}</motion.span>
+            ) : (
+              <motion.div key="think" layout="position" layoutDependency={drawing} initial={{ opacity: 0, width: 0 }} animate={{ opacity: 1, width: 'auto' }} exit={{ opacity: 0, width: 0 }} transition={transitions.base} className="shrink-0 overflow-hidden">
+                <Reasoning bare={bare} think={think} onThink={onThink} phone={tight} onLevels={(grab) => setLevels({ grab })} />
+              </motion.div>
+            )}
+          </AnimatePresence>
+          <span className="flex-1" />
+          {/* (an answer being written: Stop, and, once there's something to send, Send beside it, which interrupts it) */}
+          <AnimatePresence initial={false} mode="popLayout" onExitComplete={() => { if (onStop.current && focusLost()) toBox(); onStop.current = false }}>
+            {stop && <motion.div key="stop" layout initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }} transition={transitions.fast} className="shrink-0">
+              <Button size="icon" variant={ready ? 'outline' : 'default'} className="rounded-full" aria-label={t('stop')} title={t('stop')} id="stop" onFocus={() => { onStop.current = true }} onBlur={() => { onStop.current = false }} onClick={() => { void stop(); toBox() }}><Square className="fill-current" /></Button></motion.div>}
+            {(!stop || ready) && <motion.div key="send" layout initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }} transition={transitions.fast} className="shrink-0">
+              <Button size="icon" className="rounded-full" aria-label={t('send')} title={t('send')} id="send" disabled={!ready} onClick={() => void go()}><ArrowUp /></Button></motion.div>}
+          </AnimatePresence>
+        </div>
+        <AnimatePresence>{levels && <LevelCover think={think} grab={levels.grab} onThink={onThink} onClose={() => { if (!levels.grab) requestAnimationFrame(() => document.getElementById('think')?.focus()); setLevels(null) }} />}</AnimatePresence>
+        </div>
+      </motion.div>
+    </div>
+  )
+}

@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>askcat Privacy Statement</title>
+<meta name="description" content="What askcat keeps, where it keeps it, and what it sends where.">
+<meta name="theme-color" content="#f4f2ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#18171a" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="./icons/logo.svg">
+<style>
+/* tabcat's privacy page, in askcat's cornflower */
+:root {
+  color-scheme: light dark; --bg: light-dark(#f4f2ef, #18171a); --panel: light-dark(#fff, #222125); --panel-2: light-dark(#faf9f7, #1d1c20); --text: light-dark(#24211e, #ebe8e4);
+  --muted: light-dark(#6b645d, #9a958f); --border: light-dark(#e4e0da, #34323a); --accent: light-dark(#4a72d8, #8fb0f3); --accent-soft: light-dark(#e3ebfb, #1e2940); --hover: light-dark(#ece7e0, #2e2c32);
+  --shadow: 0 10px 30px light-dark(rgb(60 45 30 / .09), rgb(0 0 0 / .35));
+}
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; overflow: hidden; background: var(--bg); color: var(--text); font: 14px/1.65 system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; word-break: keep-all; overflow-wrap: break-word; }
+/* (it gives at its ends, as the editor's lists do: scroll-feel.ts) */
+.doc-clip { position: relative; height: 100%; overflow: hidden; }
+#scroller { height: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; outline: none; }
+#thumb { position: absolute; right: 0; width: 12px; padding: 0 3px; opacity: 0; transition: opacity .3s; touch-action: none; display: flex; justify-content: flex-end; }
+#thumb[hidden] { display: none; }
+#thumb[data-shown=true] { opacity: 1; transition-duration: .15s; }
+#thumb div { width: 4px; height: 100%; border-radius: 99px; background: color-mix(in srgb, var(--muted) 45%, transparent); transition: all .2s; }
+#thumb:is(:hover, [data-held]) div { width: 6px; background: color-mix(in srgb, var(--accent) 60%, transparent); }
+.doc-wrap { max-width: 720px; margin: 0 auto; padding: 40px 16px 72px; }
+.doc-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; animation: fade-in .3s ease-out; }
+.doc-brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-size: 18px; font-weight: 600; }
+.logo { width: 28px; height: 28px; background: var(--accent); mask: url("./icons/logo.svg") center / contain no-repeat; }
+.doc-head select { min-width: 180px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background-color: var(--panel-2); color: inherit; font: inherit; font-size: 13px; line-height: 1.45; }
+.doc-card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); padding: 30px 36px 26px; animation: rise-in .36s cubic-bezier(.22, 1, .36, 1); }
+.doc-card h1 { font-size: 22px; line-height: 1.3; margin: 0 0 4px; }
+.doc-card h2 { font-size: 15px; margin: 26px 0 6px; }
+.doc-card p, .doc-card ul { margin: 0 0 10px; }
+.doc-card ul { padding-left: 20px; }
+.doc-card li { margin-bottom: 4px; }
+.doc-card li::marker { color: var(--muted); }
+.doc-card a { color: var(--accent); text-underline-offset: 2px; }
+.doc-card .doc-date { color: var(--muted); font-size: 12.5px; margin-bottom: 20px; }
+.doc-summary { margin: 0 0 8px; padding: 14px 16px; border-radius: 10px; background: var(--accent-soft); }
+.doc-summary strong { display: block; margin-bottom: 4px; color: var(--accent); font-size: 12.5px; }
+.doc-summary p { margin: 0; }
+.doc-card section { counter-reset: n; }
+.doc-card h2::before { counter-increment: n; content: counter(n) ". "; color: var(--muted); font-weight: 400; }
+.doc-foot { margin-top: 18px; text-align: center; color: var(--muted); font-size: 12px; animation: fade-in .3s ease-out; }
+.doc-foot a { color: inherit; }
+html[lang=en] [lang=ko], html[lang=ko] [lang=en] { display: none; }
+/* (as the editor's menus are, where the browser lets it be) */
+@supports (appearance: base-select) {
+  #lang, #lang::picker(select) { appearance: base-select; }
+  #lang { display: flex; align-items: center; min-width: 140px; height: 32px; padding: 0 12px; border-radius: 8px; background: var(--panel); cursor: default; transition: background-color .2s, box-shadow .2s; outline: none; }
+  #lang:hover { background: var(--hover); }
+  #lang:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
+  #lang::picker-icon { content: ""; width: 14px; height: 14px; margin-left: auto; background: var(--muted); mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat; transition: rotate .2s cubic-bezier(.22, 1, .36, 1); }
+  #lang:open::picker-icon { rotate: 180deg; }
+  #lang::picker(select) { margin-top: 6px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: inherit; box-shadow: 0 4px 14px rgb(0 0 0 / .14); opacity: 0; scale: .95; transform-origin: top; transition: opacity .15s, scale .15s, display .15s allow-discrete, overlay .15s allow-discrete; }
+  #lang:open::picker(select) { opacity: 1; scale: 1; transition-duration: .2s; transition-timing-function: cubic-bezier(.22, 1, .36, 1); }
+  @starting-style { #lang:open::picker(select) { opacity: 0; scale: .95; } }
+  #lang option { display: flex; align-items: center; min-height: 32px; padding: 0 8px; border-radius: 5px; font-size: 14px; outline: none; }
+  #lang option:is(:hover, :focus-visible) { background: var(--hover); }
+  #lang option:checked { color: var(--accent); font-weight: 500; }
+  #lang option::checkmark { order: 1; margin-left: auto; content: ""; width: 16px; height: 16px; background: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat; }
+}
+/* (in another language: the one text fades into the other, while the card goes from as high as it was to as high as it'll be) */
+.doc-card { view-transition-name: card; }
+.doc-card section { view-transition-name: text; }
+.doc-foot { view-transition-name: foot; }
+::view-transition-group(*) { animation-duration: .38s; animation-timing-function: cubic-bezier(.35, .1, .15, 1); }
+::view-transition-old(card), ::view-transition-new(card) { height: 100%; width: 100%; object-fit: fill; }
+::view-transition-group(text) { overflow: clip; }
+::view-transition-old(text), ::view-transition-new(text) { height: auto; width: 100%; animation-duration: .3s; }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(14px) scale(.985); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+@media (max-width: 560px) { .doc-wrap { padding-top: 20px; } .doc-card { padding: 22px 20px 18px; } .doc-head select { min-width: 0; } }
+</style>
+</head>
+<body>
+<div class="doc-clip"><div id="scroller"><main class="doc-wrap">
+  <header class="doc-head">
+    <a class="doc-brand" href="./"><span class="logo" role="img" aria-label=""></span>askcat</a>
+    <select id="lang" aria-label="Language"><option value="en">English</option><option value="ko">한국어</option></select>
+  </header>
+  <article class="doc-card">
+    <section lang="en">
+      <h1>Privacy Statement</h1>
+      <p class="doc-date">Last changed December 22, 2026</p>
+      <div class="doc-summary"><strong>In short</strong><p>Your chats are kept on your own CSW Studio server. What you ask goes from there to the model you picked, and to no one else: a model on your server's own computer, and nothing leaves it.</p></div>
+      <h2>Your chats</h2>
+      <p>Your chats are kept on the CSW Studio server you connect askcat to: one that you, or someone you trust, runs. Each of your browsers keeps a copy, the same in all of them. Whoever runs the server can see what's kept there.</p>
+      <p>Each chat is also kept as a text file in My files on your server, in AppData/askcat/chats, written a while after its last answer. A temporary chat isn't.</p>
+      <p>A chat you delete for good is gone from askcat on all your devices. Its words can stay in the server's records of changes, and in its backups, for longer; there is no fixed time yet. Its text file leaves My files at once, and so do the files you attached and the pictures made in it, unless you changed them or something else uses them. Files you picked from My files stay. What was in the deleted files stays on the server's disk until the server cleans up (after 15 days, unless its admin set other times), and in its backups.</p>
+      <h2>Where what you ask goes</h2>
+      <p>What you write in a chat, with the chat so far, goes to your server, and from there to the model you picked:</p>
+      <ul>
+        <li>One of the server's own models (Ollama, on the server's computer): nothing leaves that computer. If the server's admin sets a small model for it, that one reads your chats there too, to name them and mark where they turn to something new, and another of the server's own models reads them to suggest what you might say next, and to find a name where the small one has none. That stays on the computer as well, and no provider of yours is asked for it.</li>
+        <li>A provider you added a key for (such as OpenAI, Anthropic or Google): it's sent to that provider, under that provider's own terms and privacy policy, and to no other.</li>
+      </ul>
+      <p>When you ask for a picture in words, or attach a picture or a sound your chat's model can't take, another model does that one prompt. By itself askcat only uses the server's own models for that; a provider of yours is used only if you pick it, in Settings or beside the message. It then gets what that prompt needs: the words for the picture, with the picture to be changed if there's one; or, for a question with a picture or a sound, the chat.</p>
+      <h2>Web search</h2>
+      <p>If your server's admin has turned web search on, a model may look things up while it answers. The words it searches for, which it makes from your chat, go from your server to the search engines (such as Google, Bing and Naver), and the pages it reads are asked for by your server: those engines and sites see the server's address, and nothing that says who you are. Your browser asks them for nothing, not even a site's icon, until you open a page yourself. What was searched for and read is kept with the chat. You can turn it off for a chat beside the message box. You can have it ask you first: each search and each page is then shown to you, and nothing is sent till you allow it. What you allowed or refused is kept with the answer (a temporary chat keeps it only while it lasts).</p>
+      <h2>Temporary chats</h2>
+      <p>A temporary chat is kept only in the open browser tab. It isn't in your list of chats, in this browser's storage or in your server's database, and leaving it, reloading the page or closing the tab ends it. Your server holds an answer of it in memory while it's written and for up to a minute after. Files you attach to it, and pictures made in it, are on your server while it lasts, and are deleted when it ends; if the tab just vanished (closed, or the computer turned off), they stay up to three days more, so that a computer left asleep can come back to the chat, and are then deleted. If your server keeps backups, one made meanwhile may hold such a file until that backup is gone. What you use is counted as for any chat: numbers, no words. It may use what askcat remembers about you, if its switch is on (see Memory), and never adds to it.</p>
+      <p>What goes elsewhere is the same as for any chat: an outside model's provider gets what you send it, under its own terms, and if a model looks something up, the search engines get the words it searches for and the pages it reads see your server. If you choose <em>Keep as a chat</em>, it becomes an ordinary chat, kept as the others are.</p>
+      <h2>Files and pictures</h2>
+      <p>A file you attach is kept on your server, in My files, under AppData/askcat (dbcat shows it), and what's in it goes with your message to the model you picked: a picture as it is, a PDF's or a text file's text. A file picked from My files stays where it is. A picture a model makes for you is kept there too, in askcat's Images. A picture made by the server's own picture model never leaves the server.</p>
+      <p>When you change a picture a model made, the picture goes to the model that edits it, with what you drew and the places of your notes drawn on a copy of it, and your words. That copy isn't kept. What you drew and wrote is kept with the question in your chat, so it can be asked again. If your words aren't in English and the server has a chat model of its own, that model puts them into English first; no provider of yours is asked to.</p>
+      <p>Charts and figures in an answer are code the model wrote, kept with the chat. Your browser draws them itself, in a frame that can reach neither askcat's page nor the internet. One you save goes where you put it.</p>
+      <h2>Workspaces and running code</h2>
+      <p>If you turn a chat's workspace on, the model can write and change files for that chat. They're kept in My files on your server, in AppData/askcat/workspaces, with their earlier versions. If your server's admin allows it for your account, it can also run programs there, on the server: they see only that chat's files and have no network. What the files say and what the programs print goes to the model that answers, an outside provider's too if you picked one. When the model wants to install packages, you're asked the first time for each. To show you what would come along, your server looks their names up at pypi.org before you answer, and gets the packages from there once you allow them: that site sees the server's address and the packages' names, and nothing that says who you are. The names of the packages you've allowed are kept on your server for your account; you can clear them in Settings. When you delete the chat for good, its workspace goes to the trash of My files, but for files you changed or that something else uses.</p>
+      <h2>Personal settings</h2>
+      <p>What you write in Personal settings (your name, what you do, how you'd like answers) is kept on your server for your account, and told to the model you picked at the start of every chat you ask in askcat, as above. With each question the model is also told the date, the time and your time zone, as your browser gives it, so it can answer about today; and that it's askcat. An agent using askcat's endpoint isn't sent any of this.</p>
+      <h2>Memory</h2>
+      <p>askcat can remember short facts about you, such as what you do, what you're working on or how you like answers, so later chats can go by them. They come only from what you write yourself: when you ask it to remember something, and, unless you switch that off, by itself after an answer, when one of the server's own models reads your message. No provider of yours is asked to do that. What a web page, a file or a model says never becomes a memory. Passwords, keys, and numbers of cards, accounts or identity papers are refused even when you ask. Health, religion, politics, sexuality and other people's private matters aren't remembered by itself, only when you ask for it. askcat tells these by their words and by the model, which can miss one: look through the list now and then.</p>
+      <p>Memories are kept on your server for your account, and are told to the model that answers you, an outside provider's too, with your Personal settings. The small model that names your chats and the model that draws pictures aren't told them; a chat model that writes the words for a picture or a search is told not to put them in unless what you ask needs it. Whoever runs the server could read them in its database; askcat's admin pages don't show them, and an agent using askcat's endpoint isn't sent any. A browser has them only while the page is open. In Settings you can see, change and delete each, and switch memory off: then none is read or made. A temporary chat makes, changes and deletes none, even when you ask, but its answers may use what's remembered: the model that answers there, an outside provider's too, is then told it. A switch in the temporary chat turns that on or off from the next answer on; it's on until you turn it off, and your account keeps your last choice for the next one. Nothing notes that a memory was used there. Deleting a chat leaves the memories that came from it, unless you tick that they go too. One you delete in the list is deleted from your server at once, and told to no model from then on. One changed or forgotten in a chat is kept for a day more, for Undo. Deleting a memory changes nothing in your chats: what you wrote there, and answers that went by it, stay till you delete those chats. A backup of your server made before may still hold it, and a provider you asked meanwhile has had it, under its own terms.</p>
+      <h2>Usage</h2>
+      <p>Your server counts what you use, by day and model: how many requests, how many tokens, how long a model on the server took, and the cost where the provider says it. You see it in askcat; whoever runs the server can see it too.</p>
+      <h2>Your keys</h2>
+      <p>A key you add is locked in your browser with your vault before it's sent, and kept on the server that way, so the server can't read it. The server also keeps a copy locked for each browser or agent you opened it in, which it can open only while it answers that browser or agent. It's sent only to the provider it's for. A key is never shown again, nor sent back to a page.</p>
+      <h2>Your CSW Studio server</h2>
+      <p>The connection goes through <a href="https://hubcat.ghyeok.com" target="_blank" rel="noopener">hubcat.ghyeok.com</a> (or the address a server's own site gives instead), which askcat's page holds in a hidden frame: it keeps which server you've connected and your sign-in there, in this browser. If the server's admin gets models for it, the server looks them up on Ollama's library and Hugging Face, and downloads them from there: what the admin types in that search goes to both, and opening it asks Ollama's library for its most popular models. Nothing of yours goes with it.</p>
+      <p>Disconnecting, in askcat's <em>Account</em> or at hubcat.ghyeok.com, lets go of the server for every CSW Studio app in this browser, and askcat deletes your chats and this browser's key copy from it. What your server keeps of your account is up to whoever runs it.</p>
+      <h2>What's kept in this browser</h2>
+      <ul>
+        <li>A copy of your chats, while you're connected.</li>
+        <li>Where you were reading each chat.</li>
+        <li>A random secret of this browser's, which opens its copy of your keys on the server.</li>
+        <li>Your settings: the language and the model a new chat starts with.</li>
+      </ul>
+      <h2>Statistics and ads</h2>
+      <p>There are none.</p>
+      <h2>Your responsibility</h2>
+      <p>askcat is provided as is, without any warranty. What a model answers may be wrong: check what matters. You use it at your own risk.</p>
+      <h2>Questions</h2>
+      <p>Ask on <a href="https://github.com/nda111/askcat/issues" target="_blank" rel="noopener">GitHub</a>.</p>
+    </section>
+    <section lang="ko">
+      <h1>개인정보 처리방침</h1>
+      <p class="doc-date">2026년 12월 22일 변경</p>
+      <div class="doc-summary"><strong>요약</strong><p>채팅은 내 CSW Studio 서버에 보관합니다. 물어본 내용은 서버를 거쳐 내가 고른 모델에만 갑니다. 서버 컴퓨터의 모델을 고르면 그 컴퓨터 밖으로 아무것도 나가지 않습니다.</p></div>
+      <h2>채팅</h2>
+      <p>채팅은 askcat을 연결한 CSW Studio 서버에 보관합니다. 직접 운영하거나 믿을 수 있는 사람이 운영하는 서버입니다. 브라우저마다 사본을 두며, 모든 브라우저에서 같습니다. 서버를 운영하는 사람은 거기 보관된 내용을 볼 수 있습니다.</p>
+      <p>채팅마다 서버의 내 파일 중 AppData/askcat/chats에 글 파일로도 보관합니다. 마지막 답변이 끝나고 얼마 뒤에 씁니다. 임시 채팅은 파일로 남기지 않습니다.</p>
+      <p>완전히 삭제한 채팅은 모든 기기의 askcat에서 사라집니다. 채팅의 글은 서버의 변경 기록과 백업에 더 오래 남을 수 있으며, 아직 정해진 기한은 없습니다. 채팅의 글 파일은 내 파일에서 바로 없어집니다. 채팅에 첨부한 파일과 만든 그림도, 직접 고쳤거나 다른 곳에서 쓰는 것이 아니면 바로 없어집니다. 내 파일에서 고른 파일은 그대로 둡니다. 없어진 파일의 내용은 서버가 정리할 때까지(관리자가 따로 정하지 않았으면 15일) 서버 디스크에 남고, 백업에도 남습니다.</p>
+      <h2>물어본 내용이 가는 곳</h2>
+      <p>채팅에 쓴 내용은 그때까지의 대화와 함께 서버로 가고, 서버에서 내가 고른 모델로 갑니다.</p>
+      <ul>
+        <li>서버의 모델(서버 컴퓨터의 Ollama): 그 컴퓨터 밖으로 아무것도 나가지 않습니다. 서버 관리자가 작은 모델을 정해 두면, 그 모델도 서버에서 채팅을 읽고 이름을 붙이고 내용이 바뀐 지점을 표시합니다. 이어서 물어볼 만한 말을 제안하는 일과 작은 모델이 이름을 찾지 못했을 때 이름을 붙이는 일은 서버의 다른 모델이 채팅을 읽고 합니다. 이것도 그 컴퓨터 밖으로 나가지 않으며, 내가 추가한 제공자에게 시키지 않습니다.</li>
+        <li>키를 추가한 제공자(OpenAI, Anthropic, Google 등): 그 제공자에게만 보내며, 그 제공자의 약관과 개인정보 처리방침을 따릅니다.</li>
+      </ul>
+      <p>그림을 말로 부탁하거나, 채팅의 모델이 받지 못하는 그림이나 소리를 첨부하면 그 메시지 하나만 다른 모델이 맡습니다. askcat이 스스로 고르는 것은 서버의 모델뿐입니다. 내가 추가한 제공자는 설정이나 메시지 옆에서 직접 골랐을 때만 씁니다. 그 모델은 그 메시지에 필요한 것만 받습니다. 그림을 그릴 때는 그림을 설명하는 말과, 바꿀 그림이 있으면 그 그림이고, 그림이나 소리에 대해 물을 때는 그 채팅입니다.</p>
+      <h2>웹 검색</h2>
+      <p>서버 관리자가 웹 검색을 켰다면 모델이 답하면서 웹을 찾아볼 수 있습니다. 모델이 채팅을 바탕으로 만든 검색어는 서버에서 검색 엔진(Google, Bing, 네이버 등)으로 가고, 읽을 페이지도 서버가 요청합니다. 그래서 검색 엔진과 사이트에는 서버의 주소가 보이고, 내가 누구인지 알리는 것은 보내지 않습니다. 내 브라우저는 내가 직접 페이지를 열기 전까지 사이트 아이콘조차 요청하지 않습니다. 검색한 말과 읽은 페이지는 채팅과 함께 보관합니다. 메시지 입력란 옆에서 채팅마다 끌 수 있습니다. 먼저 물어보게 할 수도 있습니다. 그러면 검색과 페이지를 하나씩 보여 주고, 허용하기 전에는 아무것도 보내지 않습니다. 허용하거나 거절한 것은 답과 함께 보관합니다(임시 채팅에서는 그 채팅이 있는 동안만).</p>
+      <h2>임시 채팅</h2>
+      <p>임시 채팅은 열려 있는 브라우저 탭에만 있습니다. 채팅 목록에도, 이 브라우저의 저장소에도, 서버의 데이터베이스에도 남지 않으며, 나가거나 페이지를 새로 고치거나 탭을 닫으면 끝납니다. 서버는 답을 쓰는 동안과 그 뒤 최대 1분 동안 그 답을 메모리(RAM)에 둡니다. 첨부한 파일과 거기서 만든 그림은 채팅이 있는 동안 서버에 있고, 끝나면 삭제합니다. 탭이 갑자기 사라지면(닫힘, 컴퓨터 꺼짐) 잠자던 컴퓨터가 채팅으로 돌아올 수 있도록 최대 3일 더 두었다가 삭제합니다. 서버가 백업을 한다면, 그 사이에 만든 백업에는 그 백업이 없어질 때까지 그런 파일이 남아 있을 수 있습니다. 사용량은 다른 채팅처럼 셉니다. 숫자만 세고 글은 남기지 않습니다. 스위치가 켜져 있으면 askcat이 나에 대해 기억한 내용을 답에 쓸 수 있지만(메모리 항목 참고), 새로 기억하지는 않습니다.</p>
+      <p>다른 곳으로 가는 것은 다른 채팅과 같습니다. 외부 모델을 쓰면 보낸 내용이 그 제공자에게 그 제공자의 약관에 따라 가고, 모델이 웹을 찾아보면 검색 엔진은 검색어를 받고 읽은 페이지에는 서버가 보입니다. <em>일반 채팅으로 전환</em>을 고르면 일반 채팅이 되어 다른 채팅처럼 보관합니다.</p>
+      <h2>파일과 그림</h2>
+      <p>첨부한 파일은 서버의 내 파일 중 AppData/askcat(dbcat에서 보입니다)에 보관하고, 그 내용은 메시지와 함께 고른 모델에게 갑니다. 그림은 그대로, PDF와 텍스트 파일은 그 글이 갑니다. 내 파일에서 고른 파일은 있던 곳에 그대로 둡니다. 모델이 만든 그림도 그곳, askcat의 Images에 보관합니다. 서버의 그림 모델이 만든 그림은 서버 밖으로 나가지 않습니다.</p>
+      <p>모델이 만든 그림을 바꾸면 그 그림과, 그 사본에 그린 표시와 메모의 위치, 그리고 내가 쓴 말이 그림을 고치는 모델에게 갑니다. 그 사본은 보관하지 않습니다. 그린 것과 쓴 것은 다시 요청할 수 있도록 채팅의 질문과 함께 보관합니다. 영어가 아닌 말로 썼고 서버에 채팅 모델이 있으면 그 모델이 먼저 영어로 옮깁니다. 내가 추가한 제공자에게 시키지는 않습니다.</p>
+      <p>답에 나오는 차트와 도형은 모델이 쓴 코드이며 채팅과 함께 보관합니다. 내 브라우저가 askcat 페이지에도 인터넷에도 닿을 수 없는 틀 안에서 직접 그립니다. 저장한 것은 내가 고른 곳에 있습니다.</p>
+      <h2>작업 공간과 코드 실행</h2>
+      <p>채팅의 작업 공간을 켜면 모델이 그 채팅의 파일을 쓰고 고칠 수 있습니다. 파일은 서버의 내 파일 중 AppData/askcat/workspaces에 이전 버전과 함께 보관합니다. 서버 관리자가 내 계정에 허용했다면 모델이 서버에서 프로그램도 실행할 수 있습니다. 프로그램에는 그 채팅의 파일만 보이고 네트워크는 없습니다. 파일의 내용과 프로그램이 출력한 글은 답하는 모델에게 가며, 외부 제공자의 모델을 골랐다면 그 제공자에게도 갑니다. 모델이 패키지를 설치하려고 하면 처음 쓰는 것마다 먼저 물어봅니다. 무엇이 함께 설치되는지 보여 주려고, 답하기 전에 서버가 pypi.org에서 그 이름을 찾아보고, 허용하면 거기서 받습니다. 그 사이트에는 서버의 주소와 패키지 이름만 보이고, 내가 누구인지는 알 수 없습니다. 허용한 패키지의 이름은 내 계정으로 서버에 보관하며, 설정에서 지울 수 있습니다. 채팅을 완전히 삭제하면 작업 공간은 내 파일의 휴지통으로 가고, 직접 고쳤거나 다른 곳에서 쓰는 파일은 그대로 둡니다.</p>
+      <h2>개인 설정</h2>
+      <p>개인 설정에 쓴 내용(이름, 하는 일, 원하는 답변 방식)은 내 계정으로 서버에 보관하고, askcat에서 묻는 모든 채팅을 시작할 때 위와 같이 고른 모델에게 알려 줍니다. 질문마다 브라우저가 알려 주는 날짜, 시각, 시간대와, 자신이 askcat이라는 것도 모델에게 알려 주어 오늘 일에 답할 수 있게 합니다. askcat의 엔드포인트를 쓰는 에이전트에게는 이 중 아무것도 보내지 않습니다.</p>
+      <h2>메모리</h2>
+      <p>askcat은 하는 일, 진행 중인 일, 원하는 답변 방식처럼 나에 대한 짧은 사실을 기억해 나중 채팅에 쓸 수 있습니다. 메모리는 내가 직접 쓴 글에서만 나옵니다. 기억해 달라고 했을 때, 그리고 끄지 않았다면 답한 뒤 서버의 모델이 내 메시지를 읽고 스스로 만듭니다. 이 일을 내가 추가한 제공자에게 시키지는 않습니다. 웹 페이지, 파일, 모델이 한 말은 메모리가 되지 않습니다. 비밀번호, 키, 카드·계좌·신분 번호는 부탁해도 기억하지 않습니다. 건강, 종교, 정치, 성에 관한 것과 다른 사람의 사적인 일은 스스로 기억하지 않고, 부탁했을 때만 기억합니다. 낱말과 모델로 가려내므로 놓칠 수 있으니, 가끔 목록을 살펴보세요.</p>
+      <p>메모리는 내 계정으로 서버에 보관하고, 개인 설정과 함께 내게 답하는 모델에게 알려 줍니다. 외부 제공자의 모델도 마찬가지입니다. 채팅에 이름을 붙이는 작은 모델과 그림을 그리는 모델에게는 알려 주지 않습니다. 그림을 설명하는 말이나 검색어를 쓰는 채팅 모델에게는, 부탁한 일에 필요하지 않으면 넣지 말라고 합니다. 서버를 운영하는 사람은 데이터베이스에서 읽을 수 있지만, askcat의 관리자 화면에는 나오지 않으며 askcat의 엔드포인트를 쓰는 에이전트에게도 보내지 않습니다. 브라우저에는 페이지가 열려 있는 동안만 있습니다. 설정에서 하나씩 보고 고치고 삭제할 수 있으며, 메모리를 끄면 읽지도 만들지도 않습니다. 임시 채팅에서는 부탁해도 메모리를 만들거나 고치거나 삭제하지 않지만, 기억한 내용을 답에 쓸 수는 있습니다. 그때는 거기서 답하는 모델에게, 외부 제공자의 모델이어도, 그 내용을 알려 줍니다. 임시 채팅 안의 스위치로 다음 답부터 켜고 끌 수 있습니다. 끄기 전까지는 켜져 있고, 마지막 선택은 다음 임시 채팅을 위해 계정에 보관합니다. 거기서 메모리를 썼다는 기록은 남기지 않습니다. 채팅을 삭제해도 거기서 나온 메모리는 남으며, 함께 삭제하도록 표시하면 같이 지웁니다. 목록에서 삭제한 것은 서버에서 바로 삭제하고, 그 뒤로는 어떤 모델에게도 알려 주지 않습니다. 채팅에서 바뀌거나 잊은 것은 실행 취소를 위해 하루 더 보관합니다. 메모리를 삭제해도 채팅은 그대로입니다. 거기에 내가 쓴 말과 메모리를 참고한 답은 그 채팅을 삭제할 때까지 남습니다. 그 전에 만든 서버 백업에는 남아 있을 수 있고, 그동안 물어본 제공자는 이미 받았으며 그 제공자의 약관을 따릅니다.</p>
+      <h2>사용량</h2>
+      <p>서버는 날짜와 모델별로 사용량을 셉니다. 요청 수, 토큰 수, 서버 모델이 걸린 시간, 그리고 제공자가 알려 줄 때는 비용입니다. askcat에서 내가 볼 수 있고, 서버를 운영하는 사람도 볼 수 있습니다.</p>
+      <h2>키</h2>
+      <p>추가한 키는 보내기 전에 브라우저에서 보관함으로 잠그고, 잠긴 채로 서버에 보관하므로 서버가 읽을 수 없습니다. 서버는 키를 연 브라우저나 에이전트마다 따로 잠긴 사본도 보관하며, 그 브라우저나 에이전트의 요청에 답하는 동안에만 엽니다. 키는 그 키의 제공자에게만 보냅니다. 키를 다시 보여 주거나 페이지로 돌려보내는 일은 없습니다.</p>
+      <h2>CSW Studio 서버</h2>
+      <p>연결은 <a href="https://hubcat.ghyeok.com" target="_blank" rel="noopener">hubcat.ghyeok.com</a>(또는 서버 자체 사이트가 알려 주는 주소)을 거칩니다. askcat 페이지는 이것을 숨은 프레임으로 넣고, 연결한 서버와 그 서버의 로그인 정보는 이 브라우저의 그 안에만 보관합니다. 서버 관리자가 모델을 받으면 서버가 Ollama 라이브러리와 Hugging Face에서 찾고 그곳에서 내려받습니다. 관리자가 그 검색에 쓴 말은 두 곳 모두로 가고, 검색을 열면 Ollama 라이브러리에 가장 인기 있는 모델을 묻습니다. 내 것은 함께 가지 않습니다.</p>
+      <p>askcat의 <em>계정</em>이나 hubcat.ghyeok.com에서 연결을 끊으면 이 브라우저의 모든 CSW Studio 앱이 서버와 연결을 끊고, askcat은 이 브라우저의 채팅과 키 사본을 지웁니다. 서버가 계정에 대해 무엇을 보관하는지는 서버 운영자에게 달려 있습니다.</p>
+      <h2>이 브라우저에 보관하는 것</h2>
+      <ul>
+        <li>연결되어 있는 동안 채팅의 사본.</li>
+        <li>채팅마다 읽고 있던 위치.</li>
+        <li>서버에 있는 키 사본을 여는 이 브라우저의 무작위 비밀값.</li>
+        <li>언어, 새 채팅의 모델 같은 설정.</li>
+      </ul>
+      <h2>통계와 광고</h2>
+      <p>없습니다.</p>
+      <h2>사용자의 책임</h2>
+      <p>askcat은 어떤 보증도 없이 있는 그대로 제공됩니다. 모델의 답은 틀릴 수 있으니 중요한 것은 확인하세요. 사용에 따른 책임은 사용자에게 있습니다.</p>
+      <h2>문의</h2>
+      <p><a href="https://github.com/nda111/askcat/issues" target="_blank" rel="noopener">GitHub</a>에 남겨 주세요.</p>
+    </section>
+  </article>
+  <footer class="doc-foot">© 2026 Yu Geunhyeok · <a href="./">askcat</a> · <a href="https://github.com/nda111/askcat" target="_blank" rel="noopener">GitHub</a></footer>
+</main></div><div id="thumb" hidden><div></div></div></div>
+<script type="module" src="/src/privacy.ts"></script>
+</body>
+</html>

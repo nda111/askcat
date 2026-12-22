@@ -1,0 +1,10 @@
+{
+  "name": "askcat",
+  "short_name": "askcat",
+  "description": "Ask LLMs from your own server: your keys, or the server's own models.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#6495ed",
+  "icons": [{ "src": "icons/app.svg", "sizes": "any", "type": "image/svg+xml" }, { "src": "icons/app-192.png", "sizes": "192x192", "type": "image/png" }]
+}

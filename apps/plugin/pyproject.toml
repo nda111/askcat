@@ -1,0 +1,32 @@
+# askcat-server: askcat's plugin for the CSW Studio server (corecat-server; hubcat-server bundles it). LLMs for the server's accounts:
+# providers (OpenAI-compatible Chat Completions, Anthropic Messages), each account's own keys, the server's own LLM, askcat's chat API
+# and an OpenAI-compatible endpoint for agents (Goose, OpenCode, Codex CLI).
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "askcat-server"
+dynamic = ["version"]
+description = "askcat's plugin for the CSW Studio server: LLM providers, each account's keys, the server's own LLM, and an OpenAI-compatible endpoint"
+license = "AGPL-3.0-only"
+requires-python = ">=3.11"
+dependencies = ["corecat-server>=1.8,<2", "httpx>=0.28,<1", "uv>=0.12,<0.15"]  # (corecat: in step with plugin.py's App(corecat=...). uv installs a workspace's packages (sandbox.py): its minor versions may change its options, so only those tried)
+
+[project.urls]
+Homepage = "https://askcat.ghyeok.com"
+Source = "https://github.com/nda111/askcat"
+
+[project.entry-points.'corecat.apps']
+askcat = 'askcat_server.plugin:app'
+
+# (the repository's one version, in its root package.json)
+[tool.hatch.version]
+path = "../../package.json"
+pattern = '"version":\s*"(?P<version>[^"]+)"'
+
+[tool.hatch.build.targets.wheel]
+packages = ["askcat_server"]
+
+# (askcat's build, apps/web/dist, in the wheel as askcat_server/web: see hatch_build.py)
+[tool.hatch.build.targets.wheel.hooks.custom]

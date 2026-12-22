@@ -1,0 +1,2694 @@
+"""askcat's plugin for the CSW Studio server: LLMs for the server's accounts.
+
+- Providers: each account adds its own (OpenAI-compatible services, Anthropic), with its key (keys.py: the server can't read it at rest).
+- The server's own LLMs: Ollama, at the installer's address (config.toml's [askcat] ollama_url; never bundled, never reached by an
+  account), and other OpenAI-compatible servers the admin adds: every account may use the models the admin allows (all of them until
+  the admin picks). Getting models (Ollama's pull) is the admin's, later.
+- One way to ask, OpenAI's Chat Completions (/api/askcat/v1/chat/completions, streamed or not; /v1/models), for askcat-web and for
+  agents (Goose, OpenCode, Codex CLI) with a token the account makes for them (/api/askcat/tokens). A model is `<source>/<model>`: the
+  account's provider by its name, else the server's source by its.
+- The admin: askcat on or off per account, how many requests a minute, the server's sources and which of their models.
+
+It carries askcat's pages too (web/, put in the wheel by hatch_build.py), for a server's own site."""
+import asyncio
+import base64
+import contextlib
+import json
+import sys
+import os
+import re
+import secrets
+import threading
+import time
+import tomllib
+from collections import defaultdict, deque
+from importlib.metadata import PackageNotFoundError, version as _dist_version
+from pathlib import Path
+
+import httpx
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from corecat import App, auth
+
+from . import accounts, attach, chatfile, edit, gate, identity, keys, library, made, memory, net, perm, searx, shown as shows, suits, tools, web, window, workspace
+from .providers.anthropic import Anthropic
+from .providers.base import ProviderError, chunk, collect, error_of, new_id, no_room
+from .providers.ollama import Ollama, TooLong
+from .providers.openai import OpenAI
+
+KINDS = {'openai': OpenAI, 'anthropic': Anthropic}
+DEFAULT_BASE = {'openai': 'https://api.openai.com/v1', 'anthropic': 'https://api.anthropic.com'}
+NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,23}$')
+CLI = 'askcat-cli'  # (a token made for an agent: its client in the sessions, 'askcat-cli: <its name>')
+OLLAMA = 'http://127.0.0.1:11434'  # (where Ollama is looked for, unless config.toml's [askcat] ollama_url or ASKCAT_OLLAMA_URL says)
+RPM = 30  # (requests a minute an account may send, unless the admin says otherwise; 0: no limit)
+MAX_BODY = 16 * 1024 * 1024
+
+
+def _version():
+    try:
+        return _dist_version('askcat-server')
+    except PackageNotFoundError:  # (not installed: run from the folder)
+        return '0.0.0'
+
+
+def _web():
+    """askcat's build: in the wheel, askcat_server/web; installed editable, apps/web/dist beside it, once built; else none"""
+    here = Path(__file__).resolve().parent
+    for at in (here / 'web', here.parents[1] / 'web' / 'dist'):
+        if (at / 'index.html').is_file():
+            return at
+    return None
+
+
+app = App(name='askcat', version=_version(), corecat='>=1.8,<2', web=_web(), repo='nda111/askcat', sync=True, picks=True,
+          color=('#6495ed', '#8fb0f3'))
+
+app.schema('''
+create table if not exists askcat_providers (
+  id integer primary key, user_id integer not null, name text not null, kind text not null, base text not null,
+  sealed text, -- (the key, locked in the browser with the account's vault: the server can't open it)
+  created_at real not null, unique (user_id, name));
+create table if not exists askcat_keys (
+  provider_id integer not null, holder text not null, wrapped text not null, made_at real not null,
+  primary key (provider_id, holder));
+create table if not exists askcat_sources (
+  id integer primary key, name text not null unique, base text not null, models text, -- (null: all; else a JSON list the admin picked)
+  created_at real not null);
+create table if not exists askcat_access (user_id integer primary key, off integer not null default 0, rpm integer);
+''')
+
+
+def _seed(conn):
+    # (Ollama, the server's own LLM: always a source, at the config's address (see ollama_url); the admin adds others)
+    conn.execute("insert or ignore into askcat_sources (name, base, created_at) values ('ollama', '', ?)", (time.time(),))
+
+
+app.schema(_seed)
+
+# (1.0.0-dev.5: the person's own words for the model, and what each account has used)
+app.schema('''
+create table if not exists askcat_profile (user_id integer primary key, body text not null, changed_at real not null);
+create table if not exists askcat_usage (
+  user_id integer not null, day text not null, source text not null, model text not null,
+  requests integer not null default 0, prompt integer not null default 0, completion integer not null default 0,
+  seconds real not null default 0, cost real not null default 0,
+  primary key (user_id, day, source, model));
+''')
+
+# (1.0.0-dev.20: askcat's note of each file it made)
+app.schema(made.SCHEMA)
+# (1.0.0-dev.21: its files are in My files, AppData/askcat, as the other apps' are (picks=True). Which of the older ones are its own: seen before corecat moves them)
+app.schema(made.before_the_move)
+app.schema(made.HELD)
+app.schema(perm.SCHEMA)
+# (1.0.0-dev.22: which model for which kind of prompt, where the person chose one)
+app.schema(suits.SCHEMA)
+# (1.0.0-dev.24: what's remembered of the person)
+app.schema(memory.SCHEMA)
+# (1.0.0-dev.24: what's kept of an account goes with it, and never to the next one of its number. A table named in accounts.py mustn't be dropped without its triggers: deleting any account would fail)
+app.schema(accounts.step)
+# (1.0.0-dev.25: wishes meant for one answer, kept as lasting ones)
+app.schema(memory.tidy_wishes)
+# (1.0.0-dev.26: a chat's workspace, code run in it, each chat as a file)
+app.schema(workspace.SCHEMA)
+app.schema(chatfile.SCHEMA)
+# (1.0.0-dev.27: whether a temporary chat reads the memories. Every step after those a server may have had already)
+app.schema(memory.IN_TEMP)
+
+
+# ---------- who asks, and with what ----------
+
+def _db():
+    return app.core.db
+
+
+def _token_client(request) -> str:
+    """The client of the token a request carries ('' with none)"""
+    tok = app.core.bearer(request)
+    if not tok:
+        return ''
+    row = _db().one('select client from sessions where token = ?', auth.token_hash(tok))
+    return (row['client'] or '') if row else ''
+
+
+def _holder(request) -> tuple[str, str] | tuple[None, None]:
+    """(secret, holder) of the request: a browser's X-Askcat-Secret (through the hub: corecat 1.8 lets an app's own X-<app>- headers
+    pass), else an agent's token (one made for it). Never from a body: a secret there would be one more place it could be kept or shown."""
+    s = request.headers.get('x-askcat-secret')
+    if s:
+        if not keys.good_secret(s):
+            raise HTTPException(400, 'not a usable X-Askcat-Secret')
+        return s, keys.holder_of(s)
+    tok = app.core.bearer(request)
+    if tok and _token_client(request).startswith(CLI):
+        return tok, keys.holder_of(tok, 't')
+    return None, None
+
+
+def _bound(user_id, provider_id, holder) -> str:
+    return f'{user_id}:{provider_id}:{holder}'
+
+
+# ---------- an account that's deleted: what's under way for it, and kept in memory (accounts.py) ----------
+# corecat doesn't say as one is, and gives its number again. So what's under way is looked at while it is, and an account that comes with a number known with another time of making is somebody else
+WATCH = 1.0  # (seconds)
+_live: dict = {}  # (what's under way, a task -> whose)
+_watcher: dict = {'task': None}
+_seen_made: dict[int, float] = {}
+
+
+def _under_way(user, task):
+    _live[task] = {'id': user['id'], 'created_at': user['created_at']}
+    task.add_done_callback(lambda t: _live.pop(t, None))
+    if not _watcher['task'] or _watcher['task'].done():
+        _watcher['task'] = asyncio.get_running_loop().create_task(_watch())
+
+
+async def _watch():
+    while _live:
+        await asyncio.sleep(WATCH)
+        for task, user in list(_live.items()):
+            if not accounts.same(_db(), user):
+                task.cancel('off')
+                _let_go(user['id'])
+
+
+def _let_go(uid: int):
+    """What's in memory under this number that isn't of the account that has it now (or of nobody's). From any thread"""
+    from . import light
+    for runs in (_runs, _image_runs):
+        for k, r in list(runs.items()):
+            if k[0] == uid and not accounts.same(_db(), r['user']):
+                runs.pop(k, None)
+                if r['task'] and not r['done']:
+                    r['task'].get_loop().call_soon_threadsafe(r['task'].cancel, 'off')
+    for d in (_offline, _known, _limits):
+        for k in [k for k in list(d) if k[0] == uid]:
+            d.pop(k, None)
+    _recent.pop(uid, None)
+    light.forget(uid)
+    memory.forget(_db(), uid)
+    if getattr(app.core, 'store', None):
+        threading.Thread(target=workspace.gone, args=(app.core,), daemon=True).start()  # (its installed packages)
+
+
+def _access(user):
+    if _seen_made.get(user['id'], user['created_at']) != user['created_at']:
+        _let_go(user['id'])
+    _seen_made[user['id']] = user['created_at']
+    row = _db().one('select off, rpm from askcat_access where user_id = ?', user['id'])
+    if row and row['off']:
+        raise HTTPException(403, "askcat is turned off for this account by the server's admin")
+    rpm = row['rpm'] if row and row['rpm'] is not None else int(_db().setting('askcat_rpm') or RPM)
+    return rpm
+
+
+_recent = defaultdict(deque)
+
+
+def _pace(user, rpm: int):
+    if rpm <= 0:
+        return
+    now = time.monotonic()
+    q = _recent[user['id']]
+    while q and now - q[0] > 60:
+        q.popleft()
+    if len(q) >= rpm:
+        raise HTTPException(429, f'at most {rpm} requests a minute', headers={'Retry-After': str(int(61 - (now - q[0])))})
+    q.append(now)
+
+
+def _provider_row(user, pid):
+    row = _db().one('select * from askcat_providers where id = ? and user_id = ?', pid, user['id'])
+    if not row:
+        raise HTTPException(404, 'no such provider')
+    return row
+
+
+def _key_of(user, row, secret, holder) -> str | None:
+    if not holder:
+        return None
+    w = _db().one('select wrapped from askcat_keys where provider_id = ? and holder = ?', row['id'], holder)
+    if not w:
+        return None
+    try:
+        return keys.unwrap(secret, w['wrapped'], _bound(user['id'], row['id'], holder))
+    except keys.WrapError:
+        return None
+
+
+def _keep_key(user, pid, secret, holder, key):
+    if key is None:
+        return
+    if not isinstance(key, str) or len(key) > 4096:
+        raise HTTPException(400, 'not a key')
+    if not holder:
+        raise HTTPException(400, 'a key is sent with X-Askcat-Secret (the browser that keeps it)')
+    if key == '':
+        _db().run('delete from askcat_keys where provider_id = ? and holder = ?', pid, holder)
+        return
+    _db().run('insert into askcat_keys (provider_id, holder, wrapped, made_at) values (?, ?, ?, ?) '
+              'on conflict(provider_id, holder) do update set wrapped = excluded.wrapped, made_at = excluded.made_at',
+              pid, holder, keys.wrap(secret, key, _bound(user['id'], pid, holder)), time.time())
+
+
+def _own(row, key):
+    return KINDS[row['kind']](row['base'], key, net.public_client(), label=row['name'])
+
+
+def ollama_url() -> str:
+    """Ollama's address: ASKCAT_OLLAMA_URL, else config.toml's [askcat] ollama_url, else 127.0.0.1:11434. It's the installer's to say
+    (in Docker, the host's: http://host.docker.internal:11434); never an account's."""
+    url = os.environ.get('ASKCAT_OLLAMA_URL')
+    if not url and app.core is not None:
+        try:
+            with open(Path(app.core.config.data_dir) / 'config.toml', 'rb') as f:
+                url = (tomllib.load(f).get('askcat') or {}).get('ollama_url')
+        except (OSError, tomllib.TOMLDecodeError, AttributeError):
+            url = None
+    return (url or OLLAMA).rstrip('/')
+
+
+def search_url() -> str:
+    """SearXNG's address, for searching the web (ASKCAT_SEARCH_URL, else [askcat] search_url): '' none, and none of that. The installer's to say, as Ollama's"""
+    v = os.environ.get('ASKCAT_SEARCH_URL')
+    return (v if v is not None else _image_setting('search_url')).strip().rstrip('/')
+
+
+def _searx() -> searx.Searx:
+    """The SearXNG askcat sets up and runs itself, where the admin has asked for it (searx.py)"""
+    return searx.of(app.core.config.data_dir)
+
+
+def web_on() -> bool:
+    """Whether there's a search at all: the admin's own SearXNG, else askcat's"""
+    return bool(search_url()) or _searx().on()
+
+
+async def _search_at() -> str:
+    return search_url() or await _searx().address()
+
+
+def _base(src) -> str:
+    return ollama_url() + '/v1' if src['name'] == 'ollama' else src['base']
+
+
+# How much a model of the server's Ollama reads at once (its context, in tokens): the same at every request for it, whatever it's for, or
+# Ollama loads it again each time. `[askcat] context` (or ASKCAT_CONTEXT); not set: 32768 where there's a GPU of 8 GB or more, else 8192;
+# never more than the model's own most (Ollama says it: /api/show). More takes more of the GPU's memory.
+CONTEXT, CONTEXT_SMALL, GPU_ROOMY = 32768, 8192, 8 * 10**9
+_most: dict[str, int] = {}
+_gpu: list[int] = []
+
+
+def _number(key: str) -> int:
+    """A number of [askcat] (or of ASKCAT_<KEY>, before it); 0: not set"""
+    v = os.environ.get(f'ASKCAT_{key.upper()}')
+    if v is None and app.core is not None:
+        try:
+            with open(Path(app.core.config.data_dir) / 'config.toml', 'rb') as f:
+                v = (tomllib.load(f).get('askcat') or {}).get(key)
+        except (OSError, tomllib.TOMLDecodeError, AttributeError):
+            v = None
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+async def context_of(name: str) -> int:
+    n = _number('context')
+    if not n:
+        if not _gpu:
+            _gpu.append((await asyncio.to_thread(library.memory))['vram'])
+        n = CONTEXT if _gpu[0] >= GPU_ROOMY else CONTEXT_SMALL
+    await _ollama_caps(name)
+    return min(n, _most.get(name) or n)
+
+
+# ---------- whose turn it is at the server's own models (gate.py) ----------
+QUIET = 300.0  # (seconds a model of the server's may say nothing, once it's its turn: a load, a long read. Then its place is another's)
+PICTURES = 'pictures/local'
+turns = gate.Gate(lambda lane: 1 if lane == PICTURES else min(16, _number('at_once') or 1))
+
+
+def _lane(model) -> str | None:
+    """The lane of a model of the server's own (None: another's, asked straight away)"""
+    name = str(model or '').partition('/')[0]
+    return model if name == LOCAL_IMAGES or _db().one('select 1 from askcat_sources where name = ?', name) else None
+
+
+def _session(request) -> str:
+    tok = app.core.bearer(request)
+    return auth.token_hash(tok)[:16] if tok else ''
+
+
+def _room(user, lane):
+    if lane and turns.held(user['id']) >= gate.MOST:
+        raise HTTPException(429, f'{gate.MOST} answers of this account are waiting already: let one finish first')
+
+
+def _hung():
+    return ProviderError(504, 'the model stopped answering', 'timeout')
+
+
+async def _in_turn(user, lane, start, moved=None, session='', begun=None, wanted=None):
+    """What `start()` (an async generator: the model's answer) gives, once it's this account's turn in the lane (None: at once). `begun`: told as
+    the turn comes, before the model's asked; `wanted`: still wanted by then? (an account turned off or deleted isn't, in any case)"""
+    async with turns.turn(lane, user['id'], moved, session) if lane else contextlib.nullcontext():
+        if begun:
+            begun()
+        if lane:
+            off = _db().one('select off from askcat_access where user_id = ?', user['id'])
+            if (off and off['off']) or not _db().one('select 1 from users where id = ?', user['id']) or (wanted and not wanted()):
+                raise asyncio.CancelledError('off')
+        it = gate.alive(start(), QUIET, _hung) if lane else start()
+        async with contextlib.aclosing(it):
+            async for c in it:
+                yield c
+
+
+def _local(src):
+    if src['name'] == 'ollama':
+        return Ollama(_base(src), None, net.local_client(), label=src['name'], ctx=context_of)
+    return OpenAI(_base(src), None, net.local_client(), label=src['name'])
+
+
+def _allowed(src, models: list[dict]) -> list[dict]:
+    pick = json.loads(src['models']) if src['models'] else None
+    return models if pick is None else [m for m in models if m['id'] in pick]
+
+
+async def _source_models(src, timeout=3.0) -> list[dict] | None:
+    """A server source's models, all of them (None: not reached); Ollama's with what each can do (vision: it sees pictures)"""
+    p = _local(src)
+    try:
+        got = await asyncio.wait_for(p.models(), timeout)
+    except (ProviderError, asyncio.TimeoutError):
+        return None
+    finally:
+        await p.client.aclose()
+    if src['name'] == 'ollama':
+        caps = await asyncio.gather(*(_ollama_caps(m['id']) for m in got))
+        got = [{**m, **({'vision': True} if 'vision' in c else {}), **({'caps': c} if c else {}), **({'no_tools': True} if c and 'tools' not in c else {}), **(modalities('ollama', m, c) if c else {})} for m, c in zip(got, caps)]
+    return got
+
+
+# A provider an account added that couldn't be reached (a network error, its name not found, no answer in time): its models as last
+# seen, marked offline, not asked again for a while; a chat to it that fails so marks it too
+_offline: dict[tuple[int, str], float] = {}
+_known: dict[tuple[int, str], list] = {}
+OFFLINE_RECHECK = 30.0
+
+# What a model can do. Ollama says, for each of its models (/api/show: capabilities: completion, vision, thinking, tools); an external
+# one is known by its name (VISION below: those that see pictures). Kept a while (a model's abilities don't change).
+_caps: dict[str, tuple[float, list]] = {}
+CAPS_KEEP = 600.0
+VISION = re.compile(r'(gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|^o[134](-|$)|chatgpt-4o|claude-(3|sonnet|opus|haiku)|claude-.*-[34]|gemini|pixtral|'
+                    r'mistral-(medium|small)-(2503|2505|2506|latest)|grok-(2-vision|4)|llava|vision|[-_.]vl([-_.:]|$)|gemma-?3|qwen.*vl|llama-?4|minicpm-v|moondream)', re.I)
+
+
+async def _ollama_caps(name: str) -> list:
+    now = time.monotonic()
+    hit = _caps.get(name)
+    if hit and now - hit[0] < CAPS_KEEP:
+        return hit[1]
+    c = net.local_client()
+    try:
+        r = await c.post(ollama_url() + '/api/show', json={'model': name}, timeout=3.0)
+        said = r.json() if r.status_code == 200 else {}
+        caps = said.get('capabilities') or []
+        most = next((v for k, v in (said.get('model_info') or {}).items() if k.endswith('.context_length') and isinstance(v, int)), 0)
+        if most:
+            _most[name] = most
+    except (httpx.HTTPError, ValueError, AttributeError):
+        caps = []
+    finally:
+        await c.aclose()
+    caps = [x for x in caps if isinstance(x, str)]
+    _caps[name] = (now, caps)
+    return caps
+
+
+# What a model takes (text, image, audio, video, file: a PDF as it is) and makes (text, image). Ollama's from its capabilities (vision,
+# audio); a provider's that says it (architecture's modalities), as it says; another's by its name; not known: text in, text out.
+AUDIO = re.compile(r'(gpt-4o(-mini)?-audio|gpt-audio|gpt-realtime|gemini|voxtral|qwen2(\.5)?-omni|qwen.*-omni|phi-4-multimodal|gemma-?3n)', re.I)
+VIDEO = re.compile(r'(gemini|qwen.*-vl|qwen.*-omni|video)', re.I)
+FILES = re.compile(r'(claude|gemini|gpt-4o|gpt-4\.1|gpt-5|^o[134](-|$))', re.I)
+ORDER = ('text', 'image', 'audio', 'video', 'file')
+
+
+def modalities(source: str, m: dict, caps: list | None = None) -> dict:
+    """{input: [...], output: [...]} of a model in a list"""
+    if source == LOCAL_IMAGES:
+        return {'input': ['text'], 'output': ['image']}
+    name = m.get('id', '')
+    if m.get('input') or m.get('output'):
+        ins = [x for x in ORDER if x in (m.get('input') or ['text'])]
+        return {'input': ins or ['text'], 'output': [x for x in ('text', 'image') if x in (m.get('output') or ['text'])] or ['text']}
+    ins = {'text'}
+    if caps is not None:
+        if 'vision' in caps: ins.add('image')
+        if 'audio' in caps: ins.add('audio')
+        if 'video' in caps: ins.add('video')
+    else:
+        if VISION.search(name): ins.add('image')
+        if AUDIO.search(name): ins.add('audio')
+        if VIDEO.search(name) and VISION.search(name): ins.add('video')
+        if FILES.search(name): ins.add('file')
+    # (what it puts out: Ollama's answer in text if they say "completion" (one that only embeds doesn't); a picture model, pictures)
+    out = ['image'] if IMAGE_MODELS.search(name) else (['text'] if caps is None or 'completion' in caps else [])
+    return {'input': [x for x in ORDER if x in ins], 'output': out}
+
+
+async def takes(model: str) -> set | None:
+    """What `<source>/<model>` takes (None: not known, as for an external one not named in VISION/AUDIO)"""
+    source, _, name = (model or '/').partition('/')
+    if source == 'ollama':
+        caps = await _ollama_caps(name)
+        return set(modalities(source, {'id': name}, caps)['input']) if caps else None
+    if source == LOCAL_IMAGES:
+        return {'text'}
+    got = modalities(source, {'id': name})['input']
+    return set(got) if len(got) > 1 else None
+
+
+async def sees_pictures(model: str) -> bool | None:
+    """Whether `<source>/<model>` sees pictures: True, False, or None (not known)"""
+    t = await takes(model)
+    return None if t is None else 'image' in t
+
+
+def _resolve(user, model: str, secret, holder):
+    """(provider, its model's own name) for `<source>/<model>`."""
+    if not isinstance(model, str) or '/' not in model:
+        raise HTTPException(400, 'a model is <provider>/<model>')
+    name, _, own_name = model.partition('/')
+    if name == LOCAL_IMAGES:
+        raise HTTPException(400, f'{model} makes pictures: ask it through /images')
+    row = _db().one('select * from askcat_providers where user_id = ? and name = ?', user['id'], name)
+    if row:
+        key = _key_of(user, row, secret, holder)
+        if key is None:
+            raise HTTPException(424, f'no key for {name} here: open the vault in askcat to use it')
+        return _own(row, key), own_name
+    src = _db().one('select * from askcat_sources where name = ?', name)
+    if src:
+        pick = json.loads(src['models']) if src['models'] else None
+        if pick is not None and own_name not in pick:
+            raise HTTPException(403, f"{model} is not among the server's models")
+        return _local(src), own_name
+    raise HTTPException(404, f'no provider {name!r}')
+
+
+# ---------- the account's providers ----------
+
+def _provider_out(row, holder):
+    has = holder and _db().one('select 1 from askcat_keys where provider_id = ? and holder = ?', row['id'], holder)
+    return {'id': row['id'], 'name': row['name'], 'kind': row['kind'], 'base': row['base'], 'sealed': row['sealed'], 'key_here': bool(has)}
+
+
+@app.route.get('/providers')
+def list_providers(user, request):
+    _, holder = _holder(request)
+    return _providers_of(user, holder)
+
+
+def _providers_of(user, holder):
+    return {'providers': [_provider_out(r, holder) for r in _db().q('select * from askcat_providers where user_id = ? order by name', user['id'])]}
+
+
+def _clean(body, row=None):
+    name = body.get('name', row['name'] if row else None)
+    kind = body.get('kind', row['kind'] if row else 'openai')
+    if not isinstance(name, str) or not NAME.match(name):
+        raise HTTPException(400, 'a name is a-z, 0-9 and -, up to 24')
+    if kind not in KINDS:
+        raise HTTPException(400, f'a kind is one of {", ".join(KINDS)}')
+    base = body.get('base') or (row['base'] if row else DEFAULT_BASE.get(kind))
+    try:
+        base = net.check_base(base)
+    except net.AddressError as e:
+        raise HTTPException(400, str(e))
+    sealed = body.get('sealed', row['sealed'] if row else None)
+    if sealed is not None and (not isinstance(sealed, str) or len(sealed) > 16384):
+        raise HTTPException(400, 'not a sealed key')
+    if name == LOCAL_IMAGES or _db().one('select 1 from askcat_sources where name = ?', name):
+        raise HTTPException(409, f"{name} is the name of one of the server's own")
+    return name, kind, base, sealed
+
+
+@app.route.post('/providers')
+def add_provider(user, body, request):
+    _access(user)
+    secret, holder = _holder(request)
+    name, kind, base, sealed = _clean(body)
+    if _db().one('select 1 from askcat_providers where user_id = ? and name = ?', user['id'], name):
+        raise HTTPException(409, f'there is a provider named {name} already')
+    pid = _db().run('insert into askcat_providers (user_id, name, kind, base, sealed, created_at) values (?, ?, ?, ?, ?, ?)',
+                    user['id'], name, kind, base, sealed, time.time())
+    _keep_key(user, pid, secret, holder, body.get('key'))
+    return _provider_out(_provider_row(user, pid), holder)
+
+
+@app.route.patch('/providers/{pid}')
+def change_provider(user, body, request, pid: int):
+    secret, holder = _holder(request)
+    row = _provider_row(user, pid)
+    name, kind, base, sealed = _clean(body, row)
+    if name != row['name'] and _db().one('select 1 from askcat_providers where user_id = ? and name = ?', user['id'], name):
+        raise HTTPException(409, f'there is a provider named {name} already')
+    with _db().all_or_nothing():
+        _db().run('update askcat_providers set name = ?, kind = ?, base = ?, sealed = ? where id = ?', name, kind, base, sealed, pid)
+        if 'sealed' in body or base != row['base']:  # (another key, or another place for it: the old copies go)
+            _db().run('delete from askcat_keys where provider_id = ?', pid)
+    _keep_key(user, pid, secret, holder, body.get('key'))
+    return _provider_out(_provider_row(user, pid), holder)
+
+
+@app.route.put('/providers/{pid}/key')
+def key_here(user, body, request, pid: int):
+    """The key, opened from the vault in this browser, kept for it (or forgotten here, with '')."""
+    secret, holder = _holder(request)
+    _provider_row(user, pid)
+    _keep_key(user, pid, secret, holder, body.get('key'))
+    return {'ok': True}
+
+
+@app.route.delete('/providers/{pid}')
+def delete_provider(user, pid: int):
+    _provider_row(user, pid)
+    with _db().all_or_nothing():
+        _db().run('delete from askcat_keys where provider_id = ?', pid)
+        _db().run('delete from askcat_providers where id = ?', pid)
+    return {'ok': True}
+
+
+@app.route.get('/providers/{pid}/models')
+async def provider_models(user, request, pid: int):
+    secret, holder = _holder(request)
+    row = _provider_row(user, pid)
+    key = _key_of(user, row, secret, holder)
+    if key is None:
+        raise HTTPException(424, 'no key for it here')
+    p = _own(row, key)
+    try:
+        return {'models': await p.models()}
+    except ProviderError as e:
+        return JSONResponse(e.body(), e.status)
+    finally:
+        await p.client.aclose()
+
+
+# ---------- the server's own ----------
+
+@app.route.get('/server')
+async def server_models(user):
+    """The server's own LLMs this account may use: each source, whether it answers, and its models allowed."""
+    _access(user)
+    out = []
+    for src in _db().q('select * from askcat_sources order by name'):
+        got = await _source_models(src)
+        out.append({'name': src['name'], 'up': got is not None, 'models': _allowed(src, got or [])})
+    st = await local_images()
+    if st['url']:
+        out.append({'name': LOCAL_IMAGES, 'up': st['up'], 'models': [{'id': 'local', 'name': st['model'] or 'Local pictures'}] if st['up'] else [], 'image': True})
+    default = _default_model(out)
+    return {'sources': out, 'default': default, 'suits': {'set': suits.set_of(_db(), user['id']), 'now': suits.now(_db(), user['id'], out, default)}, 'web': web_on(), **perm.of(_db(), user['id']), 'changes': True, 'run': workspace.of(_db(), user['id'])['run'] and bool(workspace.box(app.core).state.get('ok'))}
+
+
+def _default_model(sources) -> str | None:
+    """The model a new chat starts with, for everyone who hasn't picked one: the admin's, if it's still there; else the first of the
+    server's own that takes pictures and sound (gemma4:e4b, say); else the first that sees pictures; else the first. Never the light
+    model by itself (it's for small jobs), unless there's no other"""
+    mine = [(f"{src['name']}/{m['id']}", set(m.get('input') or (['image'] if m.get('vision') else [])))
+            for src in sources if not src.get('image') for m in src['models']]
+    chosen = _db().setting('askcat_default_model')
+    if chosen and any(x == chosen for x, _ in mine):
+        return chosen
+    light = light_model()
+    for want in ({'image', 'audio'}, {'image'}, set()):
+        for x, takes_ in mine:
+            if want <= takes_ and x != light:
+                return x
+    return mine[0][0] if mine else None
+
+
+async def _suited(user, kind: str) -> str | None:
+    """The model a kind of prompt goes to, for an account (suits.py)"""
+    mine = suits.set_of(_db(), user['id']).get(kind)
+    if mine:
+        return None if mine == 'off' else mine
+    if kind == 'draw':
+        return f'{LOCAL_IMAGES}/local' if (await local_images())['up'] else None
+    src = [{'name': s['name'], 'models': _allowed(s, await _source_models(s) or [])} for s in _db().q('select * from askcat_sources order by name')]
+    return suits.by_itself(src, _default_model(src), kind)
+
+
+@app.route.put('/suits')
+def put_suit(user, body):
+    """{kind, model}: who draws, who sees pictures, who hears sound, for this account: 'auto' (one of the server's own), 'off', or a model"""
+    kind, model = body.get('kind'), body.get('model')
+    if kind not in suits.KINDS or not isinstance(model, str) or not (model in ('auto', 'off') or re.fullmatch(r'[a-z0-9][a-z0-9-]{0,23}/\S.{0,180}', model)):
+        raise HTTPException(400, f'kind: one of {", ".join(suits.KINDS)}; model: auto, off or <source>/<model>')
+    suits.keep(_db(), user['id'], kind, model)
+    return {'ok': True}
+
+
+# ---------- asking: OpenAI's Chat Completions ----------
+
+@app.route.get('/v1/models')
+async def v1_models(user, request):
+    _access(user)
+    secret, holder = _holder(request)
+    now = int(time.time())
+    jobs = []
+    for src in _db().q('select * from askcat_sources order by name'):
+        async def one(src=src):
+            return src['name'], _allowed(src, await _source_models(src) or [])
+        jobs.append(one())
+    for row in _db().q('select * from askcat_providers where user_id = ? order by name', user['id']):
+        key = _key_of(user, row, secret, holder)
+        if key is None:
+            continue
+
+        async def own(row=row, key=key):
+            k = (user['id'], row['name'])
+            seen = _offline.get(k)
+            if seen and time.monotonic() - seen < OFFLINE_RECHECK:  # (unreachable a moment ago: not asked again yet)
+                return row['name'], [{**m, 'offline': True} for m in _known.get(k, [])]
+            p = _own(row, key)
+            try:
+                got = [{**m, **modalities(row['name'], m), **({'edits': True} if EDITS.search(m['id']) else {}), **({'vision': True} if 'image' in modalities(row['name'], m)['input'] else {})} for m in await asyncio.wait_for(p.models(), 10)]
+                _known[k] = got
+                _offline.pop(k, None)
+                return row['name'], got
+            except (ProviderError, asyncio.TimeoutError) as e:
+                if isinstance(e, asyncio.TimeoutError) or e.kind == 'unreachable':
+                    _offline[k] = time.monotonic()
+                    return row['name'], [{**m, 'offline': True} for m in _known.get(k, [])]
+                return row['name'], []
+            finally:
+                await p.client.aclose()
+        jobs.append(own())
+    async def pictures():
+        st = await local_images()
+        if not st['up']:
+            return LOCAL_IMAGES, []
+        return LOCAL_IMAGES, [{'id': 'local', 'name': st['model'] or 'Local pictures', 'image': True, 'input': ['text'], 'output': ['image'], **({'edits': True} if st['edits'] else {}), **({'picture_model': st['model']} if st['model'] else {})}]
+    jobs.append(pictures())
+    data = []
+    for name, models in await asyncio.gather(*jobs):
+        data += [{'id': f"{name}/{m['id']}", 'object': 'model', 'created': now, 'owned_by': name, 'name': m['name'],
+                  **{k: m[k] for k in ('image', 'edits', 'picture_model', 'vision', 'caps', 'input', 'output', 'offline', 'no_tools') if m.get(k)}} for m in models]
+    return {'object': 'list', 'data': data}
+
+
+@app.route.post('/v1/chat/completions', max_body=MAX_BODY)
+async def v1_chat(user, body, request):
+    rpm = _access(user)
+    _pace(user, rpm)
+    secret, holder = _holder(request)
+    if not isinstance(body.get('messages'), list) or not body['messages']:
+        raise HTTPException(400, 'messages: a list')
+    model = body.get('model')
+    provider, own_name = _resolve(user, model, secret, holder)
+    req = {**body, 'model': own_name}
+    lane, began, usage, got, streams = _lane(model), time.monotonic(), None, asyncio.Queue(), bool(body.get('stream'))
+
+    def begins():
+        nonlocal began
+        began = time.monotonic()
+
+    async def feed():
+        """The answer, piece by piece into `got`, its end (None) or what went wrong last"""
+        nonlocal usage
+        try:
+            async with contextlib.aclosing(_in_turn(user, lane, lambda: provider.stream(req), None, _session(request), begins)) as it:
+                async for c in it:
+                    c['model'] = model  # (as the agent named it)
+                    usage = c.get('usage') or usage
+                    got.put_nowait(c)
+            got.put_nowait(None)
+        except ProviderError as e:
+            got.put_nowait(e)
+        except gate.Full:
+            got.put_nowait(ProviderError(429, f'{gate.MOST} answers of this account are waiting already: let one finish first', 'rate_limit'))
+        except asyncio.CancelledError:
+            got.put_nowait(ProviderError(503, 'called off', 'stopped'))
+            raise
+        except Exception as e:
+            got.put_nowait(ProviderError(500, f'askcat failed: {type(e).__name__}'))
+        finally:
+            await provider.client.aclose()
+            _record_usage(user['id'], model, usage, time.monotonic() - began, user)
+
+    fed = asyncio.create_task(feed())
+    _under_way(user, fed)
+
+    async def whole():
+        """The answer in one piece"""
+        async def each():
+            while (c := await got.get()) is not None:
+                if isinstance(c, ProviderError):
+                    raise c
+                yield c
+        return await collect(each())
+
+    # (the first piece is awaited before answering: a refusal comes back as an error status, not as a stream. Not for long: an agent kept
+    # waiting (its turn, a model being loaded) is told nothing has died, by a line that says nothing (blanks, before an answer in one piece))
+    if streams:
+        try:
+            first = await asyncio.wait_for(got.get(), KEEP_ALIVE)
+        except asyncio.TimeoutError:
+            first = WAITS
+        if isinstance(first, ProviderError):
+            return JSONResponse(first.body(), first.status)
+
+        async def events():
+            c = first
+            try:
+                while c is not None:
+                    if c is WAITS:
+                        yield ': waiting\n\n'
+                    else:
+                        yield f'data: {json.dumps(c.body() if isinstance(c, ProviderError) else c)}\n\n'
+                        if isinstance(c, ProviderError):
+                            break
+                    try:
+                        c = await asyncio.wait_for(got.get(), KEEP_ALIVE)
+                    except asyncio.TimeoutError:
+                        c = WAITS
+                yield 'data: [DONE]\n\n'
+            finally:
+                fed.cancel()  # (the agent gone: its place is another's)
+
+        return StreamingResponse(events(), media_type='text/event-stream', headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
+    answer = asyncio.create_task(whole())
+    await asyncio.wait([answer], timeout=KEEP_ALIVE)
+    if answer.done():
+        try:
+            return answer.result()
+        except ProviderError as e:
+            return JSONResponse(e.body(), e.status)
+
+    async def blanks():
+        try:
+            while not answer.done():
+                yield ' '
+                await asyncio.wait([answer], timeout=KEEP_ALIVE)
+            try:
+                yield json.dumps(answer.result())
+            except ProviderError as e:
+                yield json.dumps(e.body())
+        finally:
+            fed.cancel()
+            answer.cancel()
+
+    return StreamingResponse(blanks(), media_type='application/json', headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
+
+KEEP_ALIVE = 10.0  # (seconds)
+WAITS = object()
+
+
+# ---------- asking from askcat-web: a run, told over the bus ----------
+# A page reaches the server through the hub, which answers each request whole (and gives up after 30 s): no stream. So the page starts
+# a run (POST /chat), and its text comes as it's written over the bus (the account's hubs: 'chat' messages from core, a few a second),
+# and, the bus away, by asking (GET /chat/{run}?after=n). A run is kept a while in memory once done; stopped by POST /chat/{run}/stop.
+RUN_ID = re.compile(r'^[A-Za-z0-9-]{8,64}$')
+RUN_KEEP = 600.0   # (seconds a run is kept after it ends)
+TELL_EVERY = 0.25  # (seconds between the bus messages of a run)
+_runs: dict[tuple[int, str], dict] = {}
+
+
+def _tell(uid, run, body):
+    post = getattr(app.core, 'bus_post', None)
+    if post:
+        try:
+            post(uid, {'from': 'core', 'to': 'askcat', 'type': 'chat', 'id': secrets.token_hex(8), 'body': {'run': run, **body}})
+        except Exception:
+            pass
+
+
+def _sweep_runs():
+    now = time.monotonic()
+    for k, r in list(_runs.items()):
+        if r['done'] and now - r['ended'] > RUN_KEEP:
+            del _runs[k]
+
+
+@app.route.post('/chat', max_body=MAX_BODY)
+async def start_chat(user, body, request):
+    """{run, model, messages, ..., keep?}: the answer comes over the bus, and from GET /chat/{run}. `keep` {chat, turn: {id, at}}: the
+    chat's record (corecat's sync, askcat's chats) gets the answer once it's finished, from the server itself: kept even if the page that
+    asked has gone meanwhile (closed, reloaded). The page sends the same change too: kept once (by its id), whichever comes first."""
+    rpm = _access(user)
+    run = body.get('run')
+    if not isinstance(run, str) or not RUN_ID.match(run):
+        raise HTTPException(400, 'run: an id of the page\'s')
+    if (user['id'], run) in _runs:
+        raise HTTPException(409, 'that run is there already')
+    lane = _lane(body.get('model'))
+    _room(user, lane)
+    _pace(user, rpm)
+    secret, holder = _holder(request)
+    if not isinstance(body.get('messages'), list) or not body['messages']:
+        raise HTTPException(400, 'messages: a list')
+    provider, own_name = _resolve(user, body.get('model'), secret, holder)
+    keep = _keep_of(body.get('keep'))
+    temp = body.get('temp') is True and not keep  # (of a temporary chat: nothing of it is kept, unless the person keeps the chat meanwhile)
+    before = body.get('continues')  # (an answer that was cut off, to be carried on: what there is of it)
+    if before is not None and (not isinstance(before, str) or not before.strip() or len(before) > 2_000_000):
+        raise HTTPException(400, 'continues: the answer so far')
+    req = {k: v for k, v in body.items() if k not in ('run', 'keep', 'continues', 'web', 'web_kept', 'tools', 'tool_choice', 'tz', 'temp', 'memory', 'mode', 'allowed', 'instead', 'work')}
+    state: dict = {}  # (filled further down: the memory's tools look at the mode through it)
+    how = body.get('web') if body.get('web') in ('always', 'off') else 'auto'
+    words = [_words(m) for m in body['messages'] if isinstance(m, dict) and m.get('role') == 'user']  # (the person's own, with no file's)
+    req['model'] = own_name
+    # (when each question was sent, for the model to know: not a field of a message's that a provider knows)
+    asks = [m for m in body['messages'] if isinstance(m, dict) and m.get('role') == 'user']
+    ats = [m['at'] if isinstance(m.get('at'), (int, float)) and not isinstance(m.get('at'), bool) and 0 < m['at'] < 4e12 else None for m in asks]
+    tz = identity.zone(body.get('tz'))
+    able = not before and not (lane and 'tools' not in await _ollama_caps(own_name))
+    looks = able and web_on() and how != 'off'
+    mode = body['mode'] if body.get('mode') in perm.RULES else perm.of(_db(), user['id'])['mode']
+    here = memory.Here(app.core, user, None if temp else keep, words, ats[-1] if ats else None, able, lambda: state['permits'].mode_now() if state.get('permits') else mode,
+                       # (a temporary chat's page says whether they're used; one that says nothing, as a small job's or an older page, has none)
+                       body.get('memory') is True if temp else None)
+    draws = None if before else await _suited(user, 'draw')
+    put = shows.Shown(lambda: showing())  # (what the answer shows among its words)
+    tongue = tools.tongue(words[-1]) if words else 'the language of the person'
+    drawn_by = draws if able and mode != 'plan' else None
+    names = ['draw_picture'] * bool(drawn_by) + ['show_chart', 'show_function', 'show_figure'] * bool(able)
+    # (a workspace, if the chat has one: its tools are this answer's own. Never a temporary chat's: nothing of one is kept)
+    work = None
+    if able and body.get('work') is True and keep and workspace.CHAT_ID.match(keep['chat']) and made.readable(_db()):
+        work = workspace.Work(app.core, user['id'], keep['chat'], place=put)
+        sent = [[p['node'] for p in m['content'] if isinstance(p, dict) and isinstance(p.get('node'), str)] if isinstance(m.get('content'), list) else [] for m in body['messages'] if isinstance(m, dict) and m.get('role') == 'user']
+        await asyncio.to_thread(work.space.take, (sent[-1] if work.space.folder() else [n for x in sent for n in x]) if sent else [])
+    takes_ = await takes(body.get('model'))
+    can = ['In this chat you can ' + ('see pictures the person attaches, and ' if takes_ is None or 'image' in takes_ else '') + 'read the text of files they attach.'
+           + ('' if takes_ is None or 'image' in takes_ else ' You cannot see pictures.') + (' You can search the web.' if looks else ' You cannot search the web or open links here.') + (' You can do nothing outside this chat and its workspace.' if work else ' You cannot run programs, or do anything outside this chat.' if names else ' You cannot make pictures, run programs, or do anything outside this chat.')]
+    system = identity.told(_profile_of(user['id']), own_name, "run on the person's server by Ollama" if lane else f'through the provider the person named "{provider.label}"', can, '\n\n'.join(x for x in (tools.told(how == 'always') if looks else '', shows.says(names), work.told(words[-1] if words else '') if work else '', perm.plan_told(words[-1] if words else '') if mode == 'plan' else '', here.said(await context_of(own_name) if lane else 64_000)) if x))
+    body_messages, pictures = shows.history(body['messages'], able, bool(drawn_by), {*names, *(t.name for t in (work.tools() if work else ()))})
+    req['messages'] = here.beside(body_messages)
+    req['messages'] = [{'role': 'system', 'content': system}, *({k: v for k, v in m.items() if k != 'at'} if isinstance(m, dict) else m for m in req['messages'])]
+    if any(isinstance(m.get('content'), list) for m in req['messages'] if isinstance(m, dict)):
+        from corecat.storage.store import Who
+        from fastapi.concurrency import run_in_threadpool
+        req['messages'] = await run_in_threadpool(attach.resolve, app.core.store, Who(user, 'askcat', picks=True), req['messages'])
+        took = await takes(body.get('model'))
+        req['messages'] = attach.fit(req['messages'], took)
+    # (the server's own models: a little against repeating themselves, unless the page says otherwise)
+    if str(body.get('model', '')).startswith('ollama/'):
+        req.setdefault('frequency_penalty', 0.3)
+        req.setdefault('presence_penalty', 0.2)
+    if before:
+        req['messages'] = [*req['messages'], {'role': 'user', 'content': window.go_on(before)}]
+    if keep:
+        made.used(app.core, user['id'], {p['node'] for m in body['messages'] if isinstance(m, dict) and isinstance(m.get('content'), list) for p in m['content'] if isinstance(p, dict) and isinstance(p.get('node'), str)}, keep['chat'])
+    _sweep_runs()
+    state |= {'user': {'id': user['id'], 'created_at': user['created_at']}, 'text': '', 'unread': 0, 'clipped': False, 'kept': False, 'thought': '', 'thought_ms': None, 'done': False, 'error': None, 'finish': None, 'usage': None,
+             'ended': 0.0, 'task': None, 'repeating': False, 'waiting': None, 'web': None, 'work': None, 'keep': None, 'temp': temp, 'ask': None, 'said': [], 'plan': mode == 'plan', 'session': _session(request),
+             'files': [], 'figures': [], 'doing': [], 'undrawn': '', 'instead': _instead(body.get('instead'))}
+
+    def showing():  # (something put in the answer, or under way: told as it is)
+        state.update(put.told())
+        _tell(user['id'], run, put.told())
+    from . import light
+    light.leave(user['id'])  # (what might be said next, for a temporary chat: no longer, as something is said)
+    # (reasoning, at a level: as each provider takes it (providers/). Ollama: reasoning_effort, only to a model that says it thinks (it
+    # refuses the others).)
+    # (off: said so, or a model that thinks does it all the same, unseen, and uses up what it can write)
+    level = body.get('think')
+    level = 'medium' if level is True else level if level in ('low', 'medium', 'high') else None
+    think = level is not None
+    req['think'] = level
+    if str(body.get('model', '')).startswith('ollama/'):
+        req['think'] = None
+        if 'thinking' in await _ollama_caps(own_name):
+            req['reasoning_effort'] = level or 'none'
+
+    if (user['id'], run) in _runs:
+        raise HTTPException(409, 'that run is there already')
+    _runs[(user['id'], run)] = state
+
+    async def go():
+        told, told_t, last, began = 0, 0, time.monotonic(), time.monotonic()
+        waited = asked_at = None
+        split, repeats, joined = ThinkSplit(), Repeats(), window.Joined(before) if before else None
+        unstamped = identity.Unstamped()
+
+        def moved(ahead):  # (others' before it, or its own others': told as it changes)
+            state['waiting'] = ahead
+            _tell(user['id'], run, {'waiting': ahead})
+
+        def begins():  # (the time counts from here, not the wait; nor the waits of an answer's later rounds)
+            nonlocal began, waited
+            now = time.monotonic()
+            if waited is None:
+                began, waited = now, 0.0
+            else:
+                waited += now - asked_at
+
+        took = lambda: int((time.monotonic() - began - (waited or 0) - permits.waited) * 1000)
+
+        started = None
+
+        def timed(r):  # (the time as the answer begins: not before its turn, and the same in its later rounds)
+            nonlocal started
+            started = started or time.time()
+            return {**r, 'messages': identity.timed(r['messages'], ats, tz, started)}
+
+        def ask(r):  # (the model asked once, in its turn)
+            nonlocal asked_at
+            asked_at = time.monotonic()
+            return _in_turn(user, lane, lambda: _fitting(provider, timed(r), own_name, state, 2 if before else 1), moved, _session(request), begins, lambda: not keep or _wanted(user['id'], keep))
+
+        chat_of = lambda: (keep or state['keep'] or {}).get('chat')
+
+        def asked():  # (the person's word is asked for, or has come: told to each of the account's browsers)
+            state['ask'], state['said'] = permits.card, permits.said
+            _tell(user['id'], run, {'ask': state['ask'], 'chat': chat_of(), 'turn': (keep or state['keep'] or {}).get('id')})
+
+        permits = state['permits'] = perm.Permits(app.core, user['id'], mode, [x for x in body.get('allowed') or [] if isinstance(x, str)][:50] if temp else (), chat_of,
+                                                  lambda: not (k := keep or state['keep']) or _wanted(user['id'], k), asked, state['session'], words[-1] if words else '')
+
+        def looked():  # (a step on the web: told as it's taken)
+            if not looks and not visit.steps:
+                return
+            state['web'] = visit.shown()
+            _tell(user['id'], run, {'web': state['web']})
+
+        def worked():  # (a step in the workspace, as it goes)
+            state['work'] = work.shown()
+            _tell(user['id'], run, {'work': work.shown(whole=False)})
+
+        if work:
+            work.changed = worked
+
+        def again():
+            nonlocal split
+            split = ThinkSplit()
+            if state['thought']:
+                reasoned('\n\n')
+
+        mine = [*tools.offered(looks), *shows.tools(put, tongue)] if able else []
+        if drawn_by:
+            mine.append(suits.tool(sys.modules[__name__], user, put, pictures, drawn_by, secret, holder, chat_of, temp, moved, _session(request), permits, tongue))
+        if work:
+            mine += work.tools()
+        mine += here.tools  # (remember, forget: only where the person's newest message asks for it)
+        visit = web.Visit(_search_at, words[-1] if words else '', '\n'.join(words), (await context_of(own_name)) if isinstance(provider, Ollama) else 64_000, looked)
+        visit.parted = bool(work)
+        if before:
+            visit.carried(body.get('web_kept'))
+            state['web'] = visit.kept()
+        cites = web.Cites(visit)
+        # (with a workspace: more rounds, and what's sent made to fit and told apart from what askcat says of it)
+        more = {'most': workspace.ROUNDS, 'sent': lambda ms, words_: work.sent(ms, int((visit.room - min(window.ROOM, visit.room // 4)) * 0.85), visit.asked, 'user' if isinstance(provider, Anthropic) else 'system', words_)} if work else {}
+        chunks = tools.rounds(ask, req, visit, looks and how == 'always', permits, mine, again, put.placed, lambda: bool(put.undrawn), **more) if mine else _drawing_first(user, ask, req, put, None if able or mode == 'plan' else draws, words[-1] if words else '', permits, secret, holder, chat_of, temp, moved, _session(request))
+
+        def tell_more() -> bool:
+            # (counted as the page counts. Half a letter at the end waits for its other half)
+            nonlocal told, told_t
+            text, thought = ((t[:-1] if t and '\ud800' <= t[-1] <= '\udbff' else t) for t in (state['text'], state['thought']))
+            (at, more), (tat, more_t) = window.after(text, told), window.after(thought, told_t)
+            if not more and not more_t:
+                return False
+            _tell(user['id'], run, {'at': at, 'text': more, 'tat': tat, 'thought': more_t})
+            told, told_t = window.units(text), window.units(thought)
+            return True
+
+        def reasoned(more):
+            if think and more:
+                state['thought'] = window.whole(state['thought'] + more)
+
+        def wrote(more, last=False):
+            if joined:
+                more = joined.feed(more) + (joined.end() if last else '')
+            more = cites.feed(unstamped.feed(more, last), last)
+            if more and state['thought'] and state['thought_ms'] is None:
+                state['thought_ms'] = took()
+            state['text'] = window.whole(state['text'] + more)
+
+        try:
+            async for c in chunks:
+                for ch in c.get('choices') or []:
+                    d = ch.get('delta') or {}
+                    reasoned(d.get('reasoning_content'))
+                    if d.get('askcat_placed'):  # (shown.py's, whole: not the model's words, so not looked through as they are)
+                        wrote('\n\n')
+                        state['text'] = re.sub(r'[ \t]*\n[ \t\n]*$', '\n\n', state['text']).lstrip('\n') + d['askcat_placed']
+                        repeats.seen = len(state['text'])
+                        unstamped = identity.Unstamped()
+                    if d.get('content'):
+                        thought, text = split.feed(d['content'])
+                        reasoned(thought)
+                        wrote(text)
+                    state['finish'] = ch.get('finish_reason') or state['finish']
+                state['usage'] = c.get('usage') or state['usage']
+                if repeats.feed(state['text']):  # (going round in circles: stopped, and said so)
+                    state['finish'], state['repeating'] = 'repeating', True
+                    break
+                if time.monotonic() - last >= TELL_EVERY and tell_more():
+                    last = time.monotonic()
+        except gate.Full:
+            state['error'] = {'status': 429, 'message': f'{gate.MOST} answers of this account are waiting already: let one finish first'}
+        except ProviderError as e:
+            state['error'] = {'status': e.status, 'message': e.message, **({'offline': True} if e.kind == 'unreachable' else {})}
+            if e.kind == 'unreachable':
+                _offline[(user['id'], provider.label)] = time.monotonic()
+        except asyncio.CancelledError as e:
+            # (called off by somebody, told so: else it's the server shutting down, and the answer is lost)
+            state['finish'] = 'stopped' if state.get('why') or e.args else 'lost'
+        except Exception as e:  # (never left unfinished: the page would wait for good)
+            state['error'] = {'status': 500, 'message': f'askcat failed: {type(e).__name__}'}
+        finally:
+            state['waiting'] = state['ask'] = None
+            await chunks.aclose()  # (its place given back, however it ended)
+            await provider.client.aclose()
+            if provider.limits:
+                _limits[(user['id'], provider.label)] = (time.time(), provider.limits)
+            if state['thought'] and state['thought_ms'] is None:
+                state['thought_ms'] = took()
+            wrote('', last=True)
+            state['took_ms'] = took()
+            # (no answer came of it, though it was asked for twice: said so, with what was found)
+            state['blank'] = visit.wordless and not put.undrawn and not state['error'] and state['finish'] not in ('stopped', 'lost', 'length')
+            if state['blank'] and not visit.order:
+                visit.order = ([n for n, p in visit.pages.items() if p['read']] or list(visit.pages))[:5]
+            state['web'] = visit.kept() if looks or visit.steps else None
+            state['text'] = state['text'].rstrip('\n') if put.files or put.figures else state['text']
+            put.now.clear(); state['doing'] = []
+            state['work'] = work.kept() if work else None
+            state['done'], state['ended'] = True, time.monotonic()
+            still = accounts.same(_db(), user)  # (deleted meanwhile: nothing more of it is kept or told, least of all to another of its number)
+            _record_usage(user['id'], body.get('model'), state['usage'], time.monotonic() - began, user)
+            # (half a letter that never got its other half isn't one)
+            state['text'], state['thought'] = (t.encode('utf-8', 'ignore').decode() for t in (state['text'], state['thought']))
+            if not still:
+                return _let_go(user['id'])
+            kept_in = keep or state['keep']  # (a temporary chat kept as it was answered: its answer goes there too)
+            if kept_in and (state['finish'] != 'lost' or state['text']):
+                try:
+                    state['kept'] = _keep_in_order(user['id'], kept_in['chat'], lambda: _keep_answer(user['id'], kept_in, body.get('model'), state, run, before or ''))
+                    chatfile.due(app.core, user['id'], kept_in['chat'])
+                    asyncio.get_running_loop().call_later(chatfile.QUIET + 1, _chat_files)
+                except Exception as e:
+                    print(f'askcat: the answer could not be kept: {type(e).__name__}')
+            if kept_in and (state['finish'] != 'stopped' or here.done or state.get('interrupted')) and not state['error']:
+                with contextlib.suppress(Exception):  # (the answer's end never waits for it, nor fails with it)
+                    here.over(sys.modules[__name__], body.get('model') or '', permits)
+            tell_more()
+            _tell(user['id'], run, {'done': True, 'usage': state['usage'], **_ended(state)})
+            if light_model() and state['text'] and not state['error']:
+                # (the small jobs for it, in the background: nothing waits for them)
+                if kept_in:
+                    light.later(sys.modules[__name__], user['id'], kept_in['chat'], kept_in['id'])
+                elif temp and words and state['finish'] != 'stopped':
+                    light.next_of(sys.modules[__name__], user['id'], run, body.get('model') or '', words[-1], shows.words(web.uncited(state['text']) if state['web'] else state['text']))
+            if state['temp']:
+                _gone_soon(_runs, (user['id'], run))
+
+    state['task'] = asyncio.create_task(go())
+    _under_way(user, state['task'])
+    state['task'].add_done_callback(lambda _: state.update(done=True, ended=state['ended'] or time.monotonic()))  # (stopped before it began, too)
+    return {'run': run}
+
+
+def _chat_files():
+    """The chats that have been quiet for a while, as files to read (chatfile.py): on a thread, the loop not held"""
+    asyncio.get_running_loop().run_in_executor(None, lambda: chatfile.write_due(app.core) if app.core else 0)
+
+
+def _words(m: dict) -> str:
+    c = m.get('content')
+    return c if isinstance(c, str) else '\n'.join(p['text'] for p in c or [] if isinstance(p, dict) and p.get('type') == 'text' and isinstance(p.get('text'), str))
+
+
+@app.route.get('/web/icon')
+async def web_icon(user, host: str):
+    """A site's icon, for the pages an answer read: got by the server, so the site never sees the person's browser"""
+    _access(user)
+    if not web_on() or len(host) > 253:
+        raise HTTPException(404, 'no such icon')
+    return {'icon': await web.icon(host)}
+
+
+def _wanted(uid, keep) -> bool:
+    """Whether an answer's chat is still there for it (deleted, in the trash, or its question edited while it waited: no)"""
+    db = _db()
+    if db.one("select 1 from sync_ops where user_id = ? and app = 'askcat' and json_extract(body, '$.k') = 'del' and json_extract(body, '$.id') = ? limit 1", uid, keep['chat']):
+        return False
+    from . import trash
+    chat = trash.chats_of(db, uid).get(keep['chat'])
+    return not chat or not (chat.get('trashed') or keep['id'] in chat.get('cut', []))
+
+
+def _ended(state) -> dict:
+    """How an answer ended, as the page is told"""
+    return {'finish': state['finish'], 'error': state['error'], 'length': window.units(state['text']), 'tlength': window.units(state['thought']), 'repeating': state['repeating'],
+            'took_ms': state.get('took_ms'), 'thought_ms': state['thought_ms'], 'unread': state['unread'], 'clipped': state['clipped'], 'kept': state['kept'], 'web': state['web'], 'work': state['work'], 'said': state['said'], 'plan': state['plan'],
+            'files': state['files'], 'figures': state['figures'], 'undrawn': state['undrawn'], 'blank': state.get('blank', False)}
+
+
+def _instead(x) -> dict | None:
+    """Answered by another model than the chat's, as that one can't take what's attached: what, and whose place (the page's words, kept with the answer)"""
+    return {'kind': x['kind'], 'of': x['of'][:200]} if isinstance(x, dict) and x.get('kind') in ('see', 'hear') and isinstance(x.get('of'), str) else None
+
+
+async def _drawing_first(user, ask, req, put, model, words, permits, secret, holder, chat, temp, moved, session):
+    """The answer of a model that takes no tools: the picture, if its prompt asks for one (the light model sees to it: suits.py); else the model's"""
+    en = await suits.asks_for_one(sys.modules[__name__], words) if model else None
+    if en:
+        t = suits.tool(sys.modules[__name__], user, put, [], model, secret, holder, chat, temp, moved, session, permits)
+        if (await permits.may(t, en))[0] != 'no':
+            _, why = await suits.draw(sys.modules[__name__], user, put, model, en, None, secret, holder, chat(), temp, moved, session)
+            if why:
+                raise ProviderError(502, why)
+            yield chunk(new_id(), req['model'], {'askcat_placed': put.placed()}, 'stop')
+            return
+    async with contextlib.aclosing(ask(req)) as it:
+        async for c in it:
+            yield c
+
+
+async def _fitting(provider, req: dict, name: str, state: dict, last: int):
+    """The answer's chunks, the chat made to fit in what a model of the server's Ollama reads at once, room for the answer left: its oldest
+    exchanges left out, whole (`unread`: how many messages); the newest question too long by itself, cut short (`clipped`). Others' models
+    say what they say"""
+    if not isinstance(provider, Ollama):
+        async with contextlib.aclosing(provider.stream(req)) as it:
+            async for c in it:
+                yield c
+        return
+    most = await context_of(name)
+    most -= min(window.ROOM, most // 4)
+    all_, measured = req['messages'], None
+    for n in range(6):
+        req['messages'], out = window.trim(all_, most, last, measured)
+        state['unread'] = out
+        try:
+            async with contextlib.aclosing(provider.stream(req)) as it:
+                async for c in it:
+                    yield c
+            return
+        except TooLong as e:  # (refused before a word of it)
+            if n == 5:
+                raise ProviderError(413, 'this is longer than the model can read at once', 'too_long') from None
+            had = sum(map(window.tokens, req['messages']))
+            real = e.tokens or int(had * 1.3) + most
+            shorter = window.trim(req['messages'], most, last, real)[0]
+            if len(shorter) < len(req['messages']):
+                measured = int(real * sum(map(window.tokens, all_)) / max(1, had))
+                continue
+            cut = window.clip(req['messages'], min(0.95, 1 - most / real + 0.03))
+            if not cut:
+                raise ProviderError(413, 'this is longer than the model can read at once', 'too_long') from None
+            all_, measured, state['clipped'] = cut, None, True
+
+
+def _keep_of(k):
+    if k is None:
+        return None
+    t = k.get('turn') if isinstance(k, dict) else None
+    ok = (isinstance(k, dict) and isinstance(k.get('chat'), str) and 0 < len(k['chat']) <= 64 and isinstance(t, dict)
+          and isinstance(t.get('id'), str) and 0 < len(t['id']) <= 56 and isinstance(t.get('at'), (int, float)))
+    if not ok:
+        raise HTTPException(400, 'keep: {chat, turn: {id, at}}')
+    return {'chat': k['chat'], 'id': t['id'], 'at': t['at']}
+
+
+def trash_of(uid, chat: str) -> dict:
+    from . import trash
+    return trash.chats_of(_db(), uid).get(chat) or {}
+
+
+CHAT_LATE = 60.0  # (seconds the page's own change, the chat a first answer is in, may come after the answer)
+
+
+def _keep_in_order(uid, chat: str, put) -> bool:
+    """An answer put among the account's chats (`put`), once its chat is there: a quick one may be done before the page has sent the chat, and a browser reading the changes as they're numbered has nowhere to
+    put an answer that comes before its chat. False: not yet. The page is told so, and sends its own, after the chat; it's put here all the same once the chat has come, should that page have gone"""
+    if trash_of(uid, chat):
+        put()
+        return True
+
+    async def later():
+        end = time.monotonic() + CHAT_LATE
+        while time.monotonic() < end:
+            await asyncio.sleep(0.5)
+            if trash_of(uid, chat):
+                return put()
+    task = asyncio.get_running_loop().create_task(later())
+    _late.add(task)
+    task.add_done_callback(_late.discard)
+    return False
+
+
+_late: set = set()
+
+
+def _keep_answer(uid, keep, model, state, run='', before=''):
+    """The finished answer as a change to the account's chats (as askcat-web's own: chats.ts), numbered after the rest"""
+    turn = {'id': keep['id'], 'role': 'assistant', 'content': before + state['text'], 'model': model, 'at': keep['at'], **({'took_ms': state['took_ms']} if state.get('took_ms') else {})}
+    if state['thought']:
+        turn['thought'], turn['thought_ms'] = state['thought'], state['thought_ms']
+    if state['error']:
+        turn['error'] = state['error']['message']
+    if state['finish'] == 'stopped':
+        turn['stopped'] = True
+        if state.get('interrupted'):  # (by the person's next message)
+            turn['interrupted'] = True
+    if state['finish'] == 'lost':
+        turn['lost'] = True
+    if state.get('web'):
+        turn['web'] = state['web']
+    # (carried on: what was shown in it before goes on being its own)
+    was = next((t for t in (trash_of(uid, keep['chat']).get('turns') or []) if t.get('id') == keep['id']), {}) if before else {}
+    for f in ('files', 'figures', 'undrawn', 'instead'):
+        if got := state.get(f) or was.get(f):
+            turn[f] = got
+    if state.get('work'):
+        turn['work'] = state['work']
+    if state.get('said'):  # (what the person was asked, and said)
+        turn['said'] = state['said']
+    if state.get('plan') and turn['content']:
+        turn['plan'] = True
+    if state.get('repeating'):
+        turn['repeating'] = True
+    if state['finish'] == 'length':  # (the model's limit reached: it can be carried on)
+        turn['cut_off'] = True
+    elif state.get('blank') or not turn['content'] and not turn.get('undrawn') and not state['error'] and state['finish'] not in ('stopped', 'lost'):
+        turn['blank'] = True
+    for f in ('unread', 'clipped'):
+        if state[f]:
+            turn[f] = state[f]
+    op = json.dumps({'k': 'turn', 'chat': keep['chat'], 'turn': turn}, separators=(',', ':'))
+    db, core = _db(), app.core
+    with db.lock:
+        oid = f"answer-{keep['id']}" if not before else f"more-{keep['id'][:40]}-{run[-12:]}"  # (an answer is kept once; each time it's carried on, once more)
+        if not db.one('select 1 from sync_ops where user_id = ? and app = ? and op_id = ?', uid, 'askcat', oid):
+            db.run('insert into sync_ops (user_id, app, seq, op_id, device, at, body) values (?, ?, ?, ?, ?, ?, ?)',
+                   uid, 'askcat', core.sync_head(uid, 'askcat') + 1, oid, 'askcat-server', time.time(), op)
+    core.notify([uid], 'head', {'app': 'askcat', 'head': core.sync_head(uid, 'askcat')})
+
+
+@app.route.get('/chat/{run}')
+def chat_state(user, run: str, after: int = 0, tafter: int = 0):
+    r = _runs.get((user['id'], run))
+    if not r:
+        raise HTTPException(404, 'no such run')
+    (after, text), (tafter, thought) = window.after(r['text'], after), window.after(r['thought'], tafter)
+    return {'at': after, 'text': text, 'tat': tafter, 'thought': thought, 'done': r['done'], 'usage': r['usage'], 'waiting': r['waiting'], 'ask': r['ask'], 'doing': r['doing'], **_ended(r)}
+
+
+class Repeats:
+    """An answer going round in circles: the same line (numbers at its start and in brackets left out: "[72] 빌리 퀸, …" and
+    "[73] 빌리 퀸, …" are one) three times in a row, or the same long stretch of text three times over. Fed the whole answer so far"""
+    TIMES, LONG = 3, 120
+    NUMBERS = re.compile(r'^\s*(?:[\[(]?\d+[\])]?[.)]?\s*|[-*•]\s*)+|\[\d+\]|\d+')
+
+    def __init__(self):
+        self.seen = 0
+
+    def norm(self, line: str) -> str:
+        return re.sub(r'\s+', ' ', self.NUMBERS.sub('', line)).strip().lower()
+
+    def feed(self, text: str) -> bool:
+        if len(text) - self.seen < 40:
+            return False
+        self.seen = len(text)
+        lines = [self.norm(x) for x in text.split('\n')[:-1] if x.strip()]  # (whole lines only: the last may be on its way)
+        tail = lines[-self.TIMES:]
+        if len(tail) == self.TIMES and len(tail[0]) >= 8 and all(x == tail[0] for x in tail):
+            return True
+        n = self.LONG
+        return len(text) >= n * self.TIMES and text[-n:] == text[-2 * n:-n] == text[-3 * n:-2 * n]
+
+
+class ThinkSplit:
+    """A local reasoning model's <think>…</think> at the start of its answer, taken out of the text as it streams (qwen3, deepseek-r1 on
+    servers that don't split it themselves): (thought, text) for each piece"""
+
+    def __init__(self):
+        self.state, self.held = 'start', ''
+
+    def feed(self, piece: str) -> tuple[str, str]:
+        if self.state == 'text':
+            return '', piece
+        self.held += piece
+        if self.state == 'start':
+            lead = self.held.lstrip()
+            if '<think>'.startswith(lead) and len(lead) < len('<think>'):
+                return '', ''  # (not known yet)
+            if not lead.startswith('<think>'):
+                self.state = 'text'
+                out, self.held = self.held, ''
+                return '', out
+            self.state, self.held = 'think', lead[len('<think>'):]
+        at = self.held.find('</think>')
+        if at < 0:
+            keep = next((n for n in range(len('</think>') - 1, 0, -1) if self.held.endswith('</think>'[:n])), 0)
+            out = self.held[:len(self.held) - keep]
+            self.held = self.held[len(self.held) - keep:]
+            return out, ''
+        thought, rest = self.held[:at], self.held[at + len('</think>'):].lstrip('\n')
+        self.state, self.held = 'text', ''
+        return thought, rest
+
+
+TEMP_RUN = 60.0  # (seconds a temporary chat's run is kept after it ends, if its page doesn't say it has it)
+
+
+def _gone_soon(runs: dict, key):
+    asyncio.get_running_loop().call_later(TEMP_RUN, lambda: runs.pop(key, None) if (runs.get(key) or {}).get('temp') else None)
+
+
+@app.route.post('/chat/{run}/keep')
+async def keep_chat(user, run: str, body):
+    """{keep: {chat, turn: {id, at}}}: a temporary chat kept while this answer of it is written: the server puts the answer among the account's chats as it ends. `kept` false: it has
+    ended, and the page, which has it, sends it. (On the loop the run is on: never half way through its end)"""
+    _access(user)
+    keep, r = _keep_of(body.get('keep')), _runs.get((user['id'], run))
+    if not r or not keep or r['done']:
+        return {'kept': False}
+    r['keep'], r['temp'] = keep, False
+    return {'kept': True}
+
+
+@app.route.post('/chat/{run}/forget')
+async def forget_chat(user, run: str):
+    """A temporary chat's answer (or picture) its page has, or wants no more: ended, if it isn't, and nothing of it left here"""
+    for runs in (_runs, _image_runs):
+        r = runs.get((user['id'], run))
+        if r and r.get('temp'):
+            if not r['done'] and r['task']:
+                r['why'] = 'stop'
+                r['task'].cancel()
+            runs.pop((user['id'], run), None)
+    return {'ok': True}
+
+
+@app.route.post('/kept')
+async def kept_chat(user, body):
+    """{chat, turns: [answers' ids]}: a temporary chat the person has kept: the small jobs (its name, where it turns to something new), as for any other"""
+    _access(user)
+    chat, turns = body.get('chat'), body.get('turns')
+    if not isinstance(chat, str) or not 0 < len(chat) <= 64 or not isinstance(turns, list) or not all(isinstance(x, str) and 0 < len(x) <= 64 for x in turns):
+        raise HTTPException(400, 'chat, turns: ids')
+    if light_model():
+        from . import light
+        for x in turns[-20:]:
+            light.later(sys.modules[__name__], user['id'], chat, x)
+    return {'ok': True}
+
+
+# ---------- the files askcat makes (made.py) ----------
+# A temporary chat's: its page says now and then that it's there, and holds them as any other it has (made.py: HELD_LEFT, 3 days); one that vanished (the tab closed, the computer off) says no more,
+# and the hourly tidy deletes them once both are over
+TEMP_LEFT = 12 * 3600.0
+
+
+def _nodes_of(body) -> list[str]:
+    nodes = body.get('nodes')
+    if not isinstance(nodes, list) or len(nodes) > 500 or not all(isinstance(x, str) and 0 < len(x) <= 64 for x in nodes):
+        raise HTTPException(400, 'nodes: ids')
+    return nodes
+
+
+@app.route.post('/files/made')
+def file_made(user, body):
+    """{node, temp?}: a file the page has just put on the server for a message (not one that was there before: the page says nothing of that)"""
+    _access(user)
+    node = body.get('node')
+    if not isinstance(node, str) or not 0 < len(node) <= 64:
+        raise HTTPException(400, 'node: an id')
+    return {'noted': made.note(app.core, user['id'], node, 'attachment', temp=body.get('temp') is True)}
+
+
+@app.route.post('/files/drop')
+def files_drop(user, body):
+    """{nodes}: chats deleted for good had these files: askcat's own among them go too, if no chat the server still has wants them (made.py says which: the page's word isn't enough)"""
+    _access(user)
+    gone = made.drop(app.core, user['id'], _nodes_of(body))
+    workspace.sweep(app.core, user['id'])
+    return {'gone': gone}
+
+
+@app.route.post('/files/held')
+def files_held(user, body):
+    """{page, nodes}: the files this page has where the server can't see them (in its message box, in what it hasn't sent): not deleted while it says so"""
+    _access(user)
+    page = body.get('page')
+    if not isinstance(page, str) or not 0 < len(page) <= 64:
+        raise HTTPException(400, 'page: an id')
+    made.keep(app.core, user['id'], page, _nodes_of(body))
+    return {'ok': True}
+
+
+@app.route.post('/files/settle')
+def files_settle(user):
+    """Where the chats use files, told to the storage as they are now. {old: {an old id in the chats: the file's now}, gone: [ids of files that aren't there any more]}"""
+    _access(user)
+    old, gone = made.settle(app.core, user['id'])
+    return {'old': old, 'gone': gone}
+
+
+@app.on('store_ready')
+def _accounts_ready(store):
+    try:
+        accounts.at_start(_db())
+    except Exception as e:
+        print(f"askcat: what's kept of accounts could not be tied to them: {type(e).__name__}")
+
+
+@app.on('store_ready')
+def _files_ready(store):
+    """(after corecat's move, if there was one) where each chat's files are, told; the notes of files merged into one there already, let go of"""
+    try:
+        made.tidy(app.core, TEMP_LEFT)
+    except Exception as e:
+        print(f'askcat: where its files are used could not be told: {type(e).__name__}')
+
+
+@app.route.post('/temp/hold')
+def temp_hold(user, body):
+    _access(user)
+    made.hold(app.core, user['id'], _nodes_of(body))
+    return {'ok': True}
+
+
+@app.route.post('/temp/release')
+def temp_release(user, body):
+    """{nodes, chat?}: the chat was kept: its files are as any other's"""
+    _access(user)
+    chat = body.get('chat')
+    made.release(app.core, user['id'], _nodes_of(body), chat if isinstance(chat, str) and 0 < len(chat) <= 64 else None)
+    return {'ok': True}
+
+
+@app.route.post('/temp/end')
+def temp_end(user, body):
+    """{nodes, page?}: the temporary chat this page had is over"""
+    _access(user)
+    page = body.get('page')
+    made.end(app.core, user['id'], _nodes_of(body), page if isinstance(page, str) and 0 < len(page) <= 64 else None)
+    return {'ok': True}
+
+
+@app.route.post('/milestone')
+async def milestone_line(user, body):
+    """{chat, turn}: a message just made a milestone by hand: the light model writes its line, in the background (unset: nothing)"""
+    _access(user)
+    chat, turn = body.get('chat'), body.get('turn')
+    if not all(isinstance(x, str) and 0 < len(x) <= 64 for x in (chat, turn)):
+        raise HTTPException(400, 'chat, turn: ids')
+    if light_model():
+        from . import light
+        light.later(sys.modules[__name__], user['id'], chat, line=turn)
+    return {'line': bool(light_model())}
+
+
+@app.route.post('/chat/{run}/stop')
+def stop_chat(user, run: str, interrupted: bool = False):
+    """The answer ended where it is. `interrupted`: by the person's next message, which its record says then"""
+    r = _runs.get((user['id'], run))
+    if not r:
+        raise HTTPException(404, 'no such run')
+    if not r['done'] and r['task']:
+        r['interrupted'], r['why'] = interrupted, 'stop'
+        r['task'].get_loop().call_soon_threadsafe(r['task'].cancel)
+    return {'ok': True}
+
+
+# ---------- what a model may do by itself (perm.py) ----------
+@app.route.post('/chat/{run}/answer')
+async def answer_card(user, run: str, body):
+    """{card, say: once, chat or no, words?}: the person's word on what the model would do. The first settles it, from whichever browser. (On the loop the run is on)"""
+    _access(user)
+    r, say = _runs.get((user['id'], run)), body.get('say')
+    if say not in ('once', 'chat', 'no') or not isinstance(body.get('card'), str) or not isinstance(body.get('words') or '', str):
+        raise HTTPException(400, 'card: its id; say: once, chat or no')
+    if not r or not r.get('permits'):
+        raise HTTPException(404, 'no such run')
+    card = r['permits'].card
+    if say == 'chat' and card and card['id'] == body['card'] and card['kind'] == 'lasting':
+        raise HTTPException(400, "what can't be undone is asked each time")
+    return {'settled': r['permits'].answer(body['card'], say, body.get('words') or '')}
+
+
+@app.route.post('/chat/{run}/mode')
+async def run_mode(user, run: str, body):
+    """{mode, allowed}: a temporary chat's, changed while it's answered (any other's comes with the account's chats)"""
+    _access(user)
+    r, allowed = _runs.get((user['id'], run)), body.get('allowed') or []
+    if body.get('mode') not in perm.RULES or not isinstance(allowed, list) or not all(isinstance(x, str) for x in allowed):
+        raise HTTPException(400, 'mode: ask, read, plan or all')
+    if r and r.get('permits') and r['temp']:
+        r['permits'].mode, r['permits'].allowed = body['mode'], set(allowed[:50])
+    return {'ok': True}
+
+
+@app.route.get('/asks')
+def asks(user):
+    """What the account's answers wait for the person's word on, in any browser (a temporary chat's: only its own page has it)"""
+    _access(user)
+    out = []
+    for (uid, run), r in list(_runs.items()):
+        if uid == user['id'] and not r['done'] and r['ask'] and (p := r.get('permits')) and p.chat():
+            out.append({'run': run, 'chat': p.chat(), 'ask': r['ask']})
+    return {'asks': out}
+
+
+@app.route.put('/mode')
+def mode_for_new(user, body):
+    """{mode}: what a new chat of the account starts with"""
+    _access(user)
+    if body.get('mode') not in perm.RULES:
+        raise HTTPException(400, 'mode: ask, read, plan or all')
+    perm.keep(_db(), user['id'], mode=body['mode'])
+    return {'ok': True}
+
+
+# ---------- the packages the person has allowed (workspace.py) ----------
+# The person's own say, from a browser of theirs: not an agent's
+@app.route.get('/packages')
+def list_packages(user, request):
+    _need_browser(request)
+    return {'packages': workspace.packages_of(_db(), user['id'])}
+
+
+@app.route.delete('/packages')
+def forget_packages(user, request, name: str | None = None):
+    """One, or (no `name`) all: asked about again before they're installed another time. What's installed stays"""
+    _need_browser(request)
+    workspace.packages_forget(_db(), user['id'], name)
+    return {'packages': workspace.packages_of(_db(), user['id'])}
+
+
+# ---------- a step in a chat's workspace, taken back (workspace.py) ----------
+@app.route.post('/work/undo')
+def work_undo(user, body):
+    """{chat, turn, step}: what that step of the answer did to the files, undone, as far as nobody has changed them since. What's undone is read from the account's own chats, not from the page"""
+    _access(user)
+    chat, turn, step = body.get('chat'), body.get('turn'), body.get('step')
+    if not isinstance(chat, str) or not workspace.CHAT_ID.match(chat) or not isinstance(turn, str) or not isinstance(step, int) or isinstance(step, bool):
+        raise HTTPException(400, 'chat, turn: ids; step: a number')
+    if any(uid == user['id'] and not r['done'] and (p := r.get('permits')) and p.chat() == chat for (uid, _), r in list(_runs.items())):
+        raise HTTPException(409, 'this chat is being answered: stop it first')
+    return workspace.undo(app.core, user['id'], chat, turn, step)
+
+
+# ---------- tokens for agents ----------
+
+def _need_browser(request):
+    if _token_client(request).startswith(CLI):
+        raise HTTPException(403, "not with an agent's token")
+
+
+@app.route.get('/tokens')
+def list_tokens(user, request):
+    _need_browser(request)
+    rows = _db().q("select token, client, created_at, last_seen from sessions where user_id = ? and kind = 'token' and client like ? order by created_at",
+                   user['id'], CLI + '%')
+    return {'tokens': [{'id': r['token'][:16], 'name': r['client'][len(CLI) + 2:], 'created_at': r['created_at'], 'last_seen': r['last_seen']} for r in rows]}
+
+
+@app.route.post('/tokens')
+def make_token(user, body, request):
+    """A token for an agent, given every key this browser holds. Shown once."""
+    _need_browser(request)
+    _access(user)
+    secret, holder = _holder(request)
+    name = str(body.get('name') or 'agent').strip()[:40] or 'agent'
+    tok = auth.new_token(_db(), user['id'], f'{CLI}: {name}', ['askcat'], request.headers.get('user-agent', ''), request.client.host if request.client else '')
+    t_holder = keys.holder_of(tok, 't')
+    n = 0
+    for row in _db().q('select * from askcat_providers where user_id = ?', user['id']):
+        key = _key_of(user, row, secret, holder)
+        if key is not None:
+            _keep_key(user, row['id'], tok, t_holder, key)
+            n += 1
+    return {'token': tok, 'id': t_holder[2:], 'name': name, 'keys': n}
+
+
+@app.route.delete('/tokens/{tid}')
+def end_token(user, request, tid: str):
+    _need_browser(request)
+    row = _db().one("select token from sessions where user_id = ? and kind = 'token' and client like ? and substr(token, 1, 16) = ?", user['id'], CLI + '%', tid)
+    if not row:
+        raise HTTPException(404, 'no such token')
+    _db().run('delete from sessions where token = ?', row['token'])
+    _forget_holder('t:' + tid)
+    return {'ok': True}
+
+
+def _forget_holder(holder):
+    _db().run('delete from askcat_keys where holder = ?', holder)
+
+
+@app.on('signout')
+def _signed_out(session):
+    _forget_holder('t:' + session)
+    turns.drop(session=session)  # (what it asked for, and waits: called off)
+    for r in list(_runs.values()):  # (and what's asked of the person there: a no)
+        if session and r.get('session') == session and not r['done'] and r['task'] and r.get('permits'):
+            r['task'].get_loop().call_soon_threadsafe(r['permits'].call_off)
+
+
+@app.on('tidy')
+def _tidy():
+    """Keys wrapped for tokens that have ended (expired, or ended from the account page)"""
+    for r in _db().q("select distinct holder from askcat_keys where holder like 't:%'"):
+        if not _db().one('select 1 from sessions where substr(token, 1, 16) = ?', r['holder'][2:]):
+            _forget_holder(r['holder'])
+    # (what's in memory of accounts that are gone)
+    memory.forget(_db())
+    for uid in {k[0] for d in (_runs, _image_runs, _offline, _known, _limits) for k in list(d)} | set(_recent):
+        if not _db().one('select 1 from users where id = ?', uid):
+            _let_go(uid)
+    # (the chats' trash: what's been there longer than it's kept, deleted by the server itself, with askcat's own files for it)
+    from . import trash
+    try:
+        trash.empty(app.core)
+    except Exception as e:
+        print(f'askcat: the trash could not be emptied: {type(e).__name__}')
+    memory.tidy(_db())
+    # (the files of temporary chats whose page is gone; the notes of files that are)
+    try:
+        made.tidy(app.core, TEMP_LEFT)
+    except Exception as e:
+        print(f"askcat: a temporary chat's files could not be deleted: {type(e).__name__}")
+    # (the workspaces and files of chats that are gone, packages long unused)
+    try:
+        workspace.tidy(app.core)
+    except Exception as e:
+        print(f'askcat: the workspaces could not be tidied: {type(e).__name__}')
+
+
+# ---------- the admin ----------
+
+def _admin(request):
+    _need_browser(request)
+    return app.core.need_admin(request)
+
+
+@app.route.get('/admin')
+async def admin_view(request):
+    _admin(request)
+    sources = []
+    for src in _db().q('select * from askcat_sources order by name'):
+        got = await _source_models(src)
+        sources.append({'id': src['id'], 'name': src['name'], 'base': _base(src), 'config': src['name'] == 'ollama', 'up': got is not None, 'models': got or [],
+                        'picked': json.loads(src['models']) if src['models'] else None})
+    version, installed = None, []
+    c = net.local_client()
+    try:
+        r = await c.get(ollama_url() + '/api/version', timeout=3.0)
+        version = r.json().get('version') if r.status_code == 200 else None
+        r = await c.get(ollama_url() + '/api/tags', timeout=3.0)
+        installed = [{'name': m['name'], 'size': m.get('size') or 0} for m in (r.json().get('models') or [])] if r.status_code == 200 else []
+    except Exception:
+        pass
+    finally:
+        await c.aclose()
+    access = {r['user_id']: {'off': bool(r['off']), 'rpm': r['rpm']} for r in _db().q('select * from askcat_access')}
+    accounts = [{'id': u['id'], 'username': u['username'], 'name': u['name'] or '', **access.get(u['id'], {'off': False, 'rpm': None}), 'most': perm.of(_db(), u['id'])['most'], **workspace.of(_db(), u['id'])}
+                for u in _db().q('select id, username, name from users where disabled = 0 order by username')]
+    return {'rpm': int(_db().setting('askcat_rpm') or RPM), 'default_model': _db().setting('askcat_default_model') or None, 'sources': sources, 'accounts': accounts,
+            'ollama': {'url': ollama_url(), 'version': version, 'models': installed}, 'images': await local_images(), 'memory': await asyncio.to_thread(library.memory),
+            'pulls': [_pull_out(x) for x in _pulls]}
+
+
+@app.route.patch('/admin')
+def admin_settings(request, body):
+    _admin(request)
+    if 'rpm' in body:
+        if not isinstance(body['rpm'], int) or not 0 <= body['rpm'] <= 10000:
+            raise HTTPException(400, 'rpm: 0 to 10000')
+        _db().set_setting('askcat_rpm', body['rpm'])
+    if 'default_model' in body:  # (the model a new chat starts with, for everyone: one of the server's own; null: as askcat picks)
+        m = body['default_model']
+        if m is not None and (not isinstance(m, str) or '/' not in m or len(m) > 200):
+            raise HTTPException(400, 'default_model: <source>/<model>, or null')
+        _db().set_setting('askcat_default_model', m or '')
+    return {'ok': True}
+
+
+@app.route.post('/admin/sources')
+def add_source(request, body):
+    _admin(request)
+    name = body.get('name')
+    if not isinstance(name, str) or not NAME.match(name):
+        raise HTTPException(400, 'a name is a-z, 0-9 and -, up to 24')
+    try:
+        base = net.check_local(body.get('base'))
+    except net.AddressError as e:
+        raise HTTPException(400, str(e))
+    if _db().one('select 1 from askcat_sources where name = ?', name):
+        raise HTTPException(409, f'there is a source named {name} already')
+    return {'id': _db().run('insert into askcat_sources (name, base, created_at) values (?, ?, ?)', name, base, time.time())}
+
+
+@app.route.patch('/admin/sources/{sid}')
+def change_source(request, body, sid: int):
+    """models: the list allowed, or null for all"""
+    _admin(request)
+    if not _db().one('select 1 from askcat_sources where id = ?', sid):
+        raise HTTPException(404, 'no such source')
+    if 'models' in body:
+        m = body['models']
+        if m is not None and not (isinstance(m, list) and all(isinstance(x, str) for x in m)):
+            raise HTTPException(400, 'models: a list of names, or null for all')
+        _db().run('update askcat_sources set models = ? where id = ?', None if m is None else json.dumps(m), sid)
+    if 'base' in body:
+        if _db().one("select 1 from askcat_sources where id = ? and name = 'ollama'", sid):
+            raise HTTPException(409, "Ollama's address is config.toml's ([askcat] ollama_url)")
+        try:
+            _db().run('update askcat_sources set base = ? where id = ?', net.check_local(body['base']), sid)
+        except net.AddressError as e:
+            raise HTTPException(400, str(e))
+    return {'ok': True}
+
+
+@app.route.delete('/admin/sources/{sid}')
+def delete_source(request, sid: int):
+    _admin(request)
+    if _db().one("select 1 from askcat_sources where id = ? and name = 'ollama'", sid):
+        raise HTTPException(409, 'Ollama stays (no Ollama there: it is shown as not found)')
+    _db().run('delete from askcat_sources where id = ?', sid)
+    return {'ok': True}
+
+
+@app.route.put('/admin/accounts/{uid}')
+def account_access(request, body, uid: int):
+    _admin(request)
+    if not _db().one('select 1 from users where id = ?', uid):
+        raise HTTPException(404, 'no such account')
+    rpm = body.get('rpm')
+    if rpm is not None and (not isinstance(rpm, int) or not 0 <= rpm <= 10000):
+        raise HTTPException(400, 'rpm: 0 to 10000, or null for the server\'s')
+    _db().run('insert into askcat_access (user_id, off, rpm) values (?, ?, ?) on conflict(user_id) do update set off = excluded.off, rpm = excluded.rpm',
+              uid, 1 if body.get('off') else 0, rpm)
+    if body.get('off'):
+        turns.drop(uid=uid, running=True)
+    return {'ok': True}
+
+
+@app.route.put('/admin/accounts/{uid}/most')
+def account_most(request, body, uid: int):
+    """{most}: the furthest mode the account may use: ask, read, or all. Also of the chats it has, and the answers on their way"""
+    _admin(request)
+    if not _db().one('select 1 from users where id = ?', uid):
+        raise HTTPException(404, 'no such account')
+    if body.get('most') not in perm.CAPS:
+        raise HTTPException(400, 'most: ask, read or all')
+    perm.keep(_db(), uid, most=body['most'])
+    return {'ok': True}
+
+
+# ---------- running code (the admin's: workspace.py, sandbox.py) ----------
+@app.on('store_ready')
+def _tries_the_sandbox(store):
+    try:
+        workspace.box(app.core).look()
+    except Exception as e:
+        print(f'askcat: the sandbox could not be tried: {type(e).__name__}')
+
+
+def _code_view() -> dict:
+    return {'sandbox': workspace.box(app.core).state, 'limits': workspace.limits_out(_db())}
+
+
+@app.route.get('/admin/code')
+def code_view(request):
+    """Whether there's a sandbox here, or why not and what to do; the limits"""
+    _admin(request)
+    return _code_view()
+
+
+@app.route.post('/admin/code/look')
+def code_look(request):
+    """Tried again (its admin has changed something): no restart"""
+    _admin(request)
+    workspace.box(app.core).look()
+    return _code_view()
+
+
+@app.route.patch('/admin/code')
+def code_change(request, body):
+    """{limits: {memory (MB), cpus, seconds, files (MB)}}"""
+    _admin(request)
+    try:
+        workspace.keep_limits(_db(), body.get('limits'))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _code_view()
+
+
+@app.route.put('/admin/accounts/{uid}/code')
+def account_code(request, body, uid: int):
+    """{run?, gpu?}: whether the account's chats may run code, and use the GPU for it"""
+    _admin(request)
+    if not _db().one('select 1 from users where id = ?', uid):
+        raise HTTPException(404, 'no such account')
+    said = {k: body[k] for k in ('run', 'gpu') if k in body}
+    if not said or not all(isinstance(v, bool) for v in said.values()):
+        raise HTTPException(400, 'run, gpu: true or false')
+    workspace.keep(_db(), uid, **said)
+    return workspace.of(_db(), uid)
+
+
+# ---------- web search (the admin's) ----------
+@app.on('store_ready')
+def _searx_starts(store):
+    if not search_url():
+        _searx().start()
+
+
+@app.route.get('/admin/web')
+def web_view(request):
+    """The search as it stands: the admin's own address, or askcat's SearXNG: what it would download, how far it has got, whether it runs"""
+    _admin(request)
+    s, mine = _searx(), search_url()
+    at, plan = s.about(), searx.plan(folder=s.folder)
+    return {'own': mine or None, 'plan': plan, 'job': s.job, 'installed': s.program() is not None, 'on': bool(at.get('on')) and s.program() is not None, 'state': 'off' if mine else s.state, 'why': s.why or None, 'say': s.say if s.why else None,
+            'version': {'commit': str(at.get('commit') or '')[:7], 'date': at.get('date')} if s.program() else None,
+            'update': s.program() is not None and (at.get('commit') != searx.LOCK['commit'] or not s.fits()), 'fits': s.fits(),
+            'engines': [{'name': k, 'on': v, 'said': web.engines_said.get(k)} for k, v in s.engines().items()]}
+
+
+def _not_own():
+    if search_url():
+        raise HTTPException(409, 'search_url is set: the SearXNG at that address is used')
+
+
+@app.route.post('/admin/web/install')
+async def web_install(request):
+    """Download and put to use the SearXNG this askcat names (the first time, or in place of an older one)"""
+    _admin(request)
+    _not_own()
+    _searx().install()
+    return {'job': _searx().job}
+
+
+@app.route.delete('/admin/web/install')
+async def web_install_off(request):
+    _admin(request)
+    _searx().cancel()
+    return {'ok': True}
+
+
+@app.route.patch('/admin/web')
+def web_change(request, body):
+    """{on?, engines? {name: on}}"""
+    _admin(request)
+    _not_own()
+    s = _searx()
+    if not s.program():
+        raise HTTPException(409, 'SearXNG is not installed')
+    if isinstance(body.get('engines'), dict):
+        now = {**s.engines(), **{k: bool(v) for k, v in body['engines'].items() if k in searx.ENGINES}}
+        if not any(now.values()):
+            raise HTTPException(400, 'one engine at least')
+    try:
+        if isinstance(body.get('engines'), dict):
+            s.choose(now)
+        if isinstance(body.get('on'), bool):
+            s.turn(body['on'])
+    except OSError:
+        raise HTTPException(409, str(searx.unfit(s.folder) or "the server's data folder could not be written"))
+    return {'ok': True}
+
+
+@app.route.delete('/admin/web')
+def web_remove(request):
+    _admin(request)
+    _searx().remove()
+    return {'ok': True}
+
+
+@app.route.post('/admin/web/try')
+async def web_try(request, body):
+    """{q}: one search, as a model's, for the admin to see"""
+    _admin(request)
+    q = web.plain_query(body.get('q'))
+    at = await _search_at()
+    if not q or not at:
+        raise HTTPException(409 if q else 400, 'the search is not running' if q else 'q: what to search for')
+    try:
+        return await web.search(at, q)
+    except web.WebError as e:
+        raise HTTPException(502, str(e))
+
+
+# ---------- getting models for the server's Ollama (the admin's) ----------
+# Found on Ollama's library or Hugging Face (library.py), pulled by Ollama (its /api/pull), one at a time: the rest wait their turn, in
+# order. Each shows how far it's got; one may be called off (waiting, or on its way: Ollama stops as askcat lets go of it). Kept in
+# memory while the server runs (a pull cut off by a restart is asked again: Ollama goes on from what it has).
+PULL_NAME = re.compile(r'^(?:[a-z0-9][a-z0-9._-]{0,80}(?::[a-z0-9._-]{1,60})?|hf\.co/[A-Za-z0-9._-]{1,96}/[A-Za-z0-9._-]{1,96}(?::[A-Za-z0-9._-]{1,40})?)$')
+_pulls: list[dict] = []
+_pulling: dict = {'task': None}
+
+
+def _pull_out(x):
+    return {k: x[k] for k in ('id', 'model', 'state', 'status', 'completed', 'total', 'error')}
+
+
+async def _pull_one(x):
+    c = net.local_client()
+    try:
+        async with c.stream('POST', ollama_url() + '/api/pull', json={'model': x['model'], 'stream': True}, timeout=httpx.Timeout(30.0, read=None)) as r:
+            if r.status_code >= 400:
+                raise ProviderError(502, f'Ollama said {r.status_code}: {(await r.aread()).decode("utf-8", "replace")[:200]}')
+            async for line in r.aiter_lines():
+                if not line.strip():
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if d.get('error'):
+                    raise ProviderError(502, str(d['error'])[:300])
+                x['status'] = str(d.get('status', ''))[:120]
+                if d.get('total'):
+                    x['total'], x['completed'] = d['total'], d.get('completed') or 0
+        x['state'] = 'done'
+    except asyncio.CancelledError:
+        x['state'] = 'cancelled'
+    except ProviderError as e:
+        x['state'], x['error'] = 'failed', e.message
+    except httpx.HTTPError as e:
+        x['state'], x['error'] = 'failed', f'Ollama could not be reached: {type(e).__name__}'
+    finally:
+        await c.aclose()
+
+
+async def _pull_all():
+    while True:
+        x = next((p for p in _pulls if p['state'] == 'waiting'), None)
+        if not x:
+            _pulling['task'] = None
+            return
+        x['state'] = 'pulling'
+        x['inner'] = asyncio.create_task(_pull_one(x))
+        await asyncio.wait([x['inner']])
+
+
+@app.route.get('/admin/library')
+async def library_search(request, source: str = 'ollama', q: str = ''):
+    _admin(request)
+    if source not in library.SOURCES or not q.strip() or len(q) > 100:
+        raise HTTPException(400, 'source: ollama or hf; q: what to look for')
+    try:
+        return {'models': await library.search(source, q.strip())}
+    except library.LibraryError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.route.get('/admin/library/popular')
+async def library_popular(request):
+    _admin(request)
+    return {'models': await library.popular()}
+
+
+@app.route.get('/admin/library/variants')
+async def library_variants(request, source: str, id: str):
+    _admin(request)
+    if source not in library.SOURCES:
+        raise HTTPException(400, 'source: ollama or hf')
+    try:
+        return {'variants': await library.variants(source, id)}
+    except library.LibraryError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.route.get('/admin/pulls')
+def list_pulls(request):
+    _admin(request)
+    return {'pulls': [_pull_out(x) for x in _pulls]}
+
+
+@app.route.post('/admin/pulls')
+async def start_pull(request, body):
+    _admin(request)
+    model = body.get('model')
+    if not isinstance(model, str) or not PULL_NAME.match(model):
+        raise HTTPException(400, 'model: as Ollama pulls it (qwen2.5:3b, hf.co/<user>/<repo>:<quant>)')
+    if any(x['model'] == model and x['state'] in ('waiting', 'pulling') for x in _pulls):
+        raise HTTPException(409, 'that one is being got already')
+    going = [x for x in _pulls if x['state'] in ('waiting', 'pulling')]
+    _pulls[:] = going + [x for x in _pulls if x not in going][-10:]
+    x = {'id': secrets.token_hex(6), 'model': model, 'state': 'waiting', 'status': '', 'completed': 0, 'total': 0, 'error': None}
+    _pulls.append(x)
+    if not _pulling['task']:
+        _pulling['task'] = asyncio.create_task(_pull_all())
+    return _pull_out(x)
+
+
+@app.route.delete('/admin/pulls/{pid}')
+def cancel_pull(request, pid: str):
+    _admin(request)
+    x = next((p for p in _pulls if p['id'] == pid), None)
+    if not x:
+        raise HTTPException(404, 'no such pull')
+    if x['state'] == 'waiting':
+        x['state'] = 'cancelled'
+    elif x['state'] == 'pulling' and x.get('inner'):
+        x['inner'].get_loop().call_soon_threadsafe(x['inner'].cancel)
+    return {'ok': True}
+
+
+@app.route.delete('/admin/models')
+async def delete_model(request, name: str):
+    """A model the server's Ollama has, deleted from it (its disk)"""
+    _admin(request)
+    if not PULL_NAME.match(name):
+        raise HTTPException(400, 'not a model name')
+    c = net.local_client()
+    try:
+        r = await c.request('DELETE', ollama_url() + '/api/delete', json={'model': name}, timeout=30.0)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f'Ollama could not be reached: {type(e).__name__}')
+    finally:
+        await c.aclose()
+    if r.status_code == 404:
+        raise HTTPException(404, 'Ollama has no such model')
+    if r.status_code >= 400:
+        raise HTTPException(502, f'Ollama said {r.status_code}')
+    return {'ok': True}
+
+
+# ---------- askcat's table of the server's config.toml (the admin's) ----------
+# Shown and written by itself (settings_file.py: the rest of the file as it was; a .bak first). What takes effect at once does
+# (ollama_url is read each time it's used); what waits for the server to start again says so, and the admin may restart it from here
+# (corecat's own restart: the same process started again, as the admin page's "Update and restart").
+_restart = {'wanted': False}
+
+
+@app.route.get('/admin/settings-file')
+def settings_file_view(request):
+    _admin(request)
+    from . import settings_file
+    data_dir = app.core.config.data_dir
+    return {'text': settings_file.read(data_dir), 'path': str(settings_file.path_of(data_dir)), 'keys': sorted(settings_file.KEYS),
+            'overridden': [k for k, env in (('ollama_url', 'ASKCAT_OLLAMA_URL'), ('image_url', 'ASKCAT_IMAGE_URL')) if os.environ.get(env) is not None],
+            'restart': _restart['wanted']}
+
+
+@app.route.put('/admin/settings-file')
+def settings_file_save(request, body):
+    me = _admin(request)
+    from . import settings_file
+    text = body.get('text')
+    if not isinstance(text, str):
+        raise HTTPException(400, 'text: the [askcat] table')
+    try:
+        done = settings_file.write(app.core.config.data_dir, text)
+    except settings_file.SettingsError as e:
+        raise HTTPException(400, str(e))
+    if done['restart']:
+        _restart['wanted'] = True
+    app.core.log('askcat_settings', request, actor=me, detail=', '.join(done['changed'])[:200])
+    return {**done, 'restart': _restart['wanted']}
+
+
+@app.route.post('/admin/restart')
+def restart_server(request):
+    me = _admin(request)
+    from corecat import updates
+    app.core.log('askcat_restart', request, actor=me)
+    updates.restart()
+    return {'ok': True}
+
+
+
+# ---------- the person's own words for the model (Personal settings) ----------
+# Who they are and how they'd like answers, kept for the account; put before every chat askcat-web asks (as the system's words), never
+# to an agent's endpoint (an agent sends its own).
+PROFILE_KEYS = {'name': 60, 'job': 80, 'about': 1500, 'assistant': 40, 'style': 1500}
+
+
+def _profile_of(uid) -> dict:
+    row = _db().one('select body from askcat_profile where user_id = ?', uid)
+    try:
+        return json.loads(row['body']) if row else {}
+    except ValueError:
+        return {}
+
+
+@app.route.get('/profile')
+def get_profile(user):
+    return {'profile': _profile_of(user['id'])}
+
+
+@app.route.put('/profile')
+def put_profile(user, body):
+    p = body.get('profile')
+    if not isinstance(p, dict) or any(k not in PROFILE_KEYS or not isinstance(v, str) or len(v) > PROFILE_KEYS[k] for k, v in p.items()):
+        raise HTTPException(400, f'profile: {", ".join(f"{k} (up to {n})" for k, n in PROFILE_KEYS.items())}, as text')
+    clean = {k: v.strip() for k, v in p.items() if v.strip()}
+    _db().run('insert into askcat_profile (user_id, body, changed_at) values (?, ?, ?) on conflict(user_id) do update set body = excluded.body, changed_at = excluded.changed_at',
+              user['id'], json.dumps(clean), time.time())
+    return {'profile': clean}
+
+
+# ---------- what's remembered of the person (memory.py) ----------
+# The person's alone, from a browser of theirs: not with an agent's token, and nothing of the admin's shows them.
+def _kept_or_why(do):
+    try:
+        return do()
+    except memory.Refused as e:
+        raise HTTPException(409 if e.code == 'full' else 400, f'memory: {e.code}')
+
+
+@app.route.get('/memory')
+def get_memory(user, request):
+    _need_browser(request)
+    now = memory.settings(_db(), user['id'])
+    return {'use': now['use'], 'auto': now['auto'], 'temp': now['temp'], 'items': [{**m, 'own': bool(m['own'])} for m in memory.all_of(_db(), user['id'])], 'most': memory.MOST, 'undo': memory.undoable(_db(), user['id'])}
+
+
+@app.route.put('/memory')
+def set_memory(user, body, request):
+    """{use?, auto?, temp?}: whether it's used at all; whether memories are made by themselves; whether a temporary chat reads them"""
+    _need_browser(request)
+    if any(k in body and not isinstance(body[k], bool) for k in ('use', 'auto', 'temp')):
+        raise HTTPException(400, 'use, auto, temp: true or false')
+    memory.choose(_db(), user['id'], body.get('use'), body.get('auto'), body.get('temp'))
+    memory.moved(app.core, user['id'])
+    return {'ok': True}
+
+
+@app.route.delete('/memory')
+def clear_memory(user, request):
+    _need_browser(request)
+    n = memory.clear(_db(), user['id'])
+    memory.moved(app.core, user['id'])
+    return {'gone': n}
+
+
+@app.route.post('/memory')
+def memory_back(user, body, request):
+    """One just deleted, as it was (its Undo)"""
+    _need_browser(request)
+    mid = _kept_or_why(lambda: memory.back(_db(), user['id'], body))
+    memory.moved(app.core, user['id'])
+    return {'id': mid}
+
+
+@app.route.post('/memory/undo')
+def memory_undo(user, body, request):
+    """{turn}: what this answer's memories changed, as it was (for a day)"""
+    _need_browser(request)
+    if not isinstance(body.get('turn'), str):
+        raise HTTPException(400, 'turn: an id')
+    n, chat = memory.undo(_db(), user['id'], body['turn'])
+    if chat:
+        memory.note(app.core, user['id'], {'chat': chat, 'id': body['turn']})
+    return {'undone': n}
+
+
+@app.route.post('/memory/chats')
+def memory_chats(user, body, request):
+    """{chats}: those that came from these chats, deleted (the chats are, and the person said so)"""
+    _need_browser(request)
+    chats = body.get('chats')
+    if not isinstance(chats, list) or len(chats) > 5000 or not all(isinstance(x, str) and 0 < len(x) <= 64 for x in chats):
+        raise HTTPException(400, 'chats: ids')
+    n = memory.clear_chats(_db(), user['id'], chats)
+    memory.moved(app.core, user['id'])
+    return {'gone': n}
+
+
+@app.route.patch('/memory/{mid}')
+def memory_write(user, body, request, mid: str):
+    _need_browser(request)
+    if not _kept_or_why(lambda: memory.write(_db(), user['id'], mid, body.get('text'))):
+        raise HTTPException(404, 'no such memory')
+    memory.moved(app.core, user['id'])
+    return {'ok': True}
+
+
+@app.route.delete('/memory/{mid}')
+def memory_drop(user, request, mid: str):
+    _need_browser(request)
+    if not memory.drop(_db(), user['id'], mid):
+        raise HTTPException(404, 'no such memory')
+    memory.moved(app.core, user['id'])
+    return {'ok': True}
+
+
+# ---------- what each account has used ----------
+# By day (the server's), source (a provider's name, or the server's own) and model: requests, tokens in and out as the provider says,
+# seconds (how long the answer took: what a local model costs), and cost where the provider says it (usage.cost).
+
+def _record_usage(uid, model: str, usage: dict | None, seconds: float, user=None):
+    """`user`: who asked, as they asked: not counted to another account of that number"""
+    if user and not accounts.same(_db(), user):
+        return
+    source, _, name = (model or '/').partition('/')
+    u = usage or {}
+    cost = u.get('cost') if isinstance(u.get('cost'), (int, float)) else 0
+    day = time.strftime('%Y-%m-%d')
+    try:
+        _db().run('''insert into askcat_usage (user_id, day, source, model, requests, prompt, completion, seconds, cost) values (?, ?, ?, ?, 1, ?, ?, ?, ?)
+                     on conflict(user_id, day, source, model) do update set requests = requests + 1, prompt = prompt + excluded.prompt,
+                     completion = completion + excluded.completion, seconds = seconds + excluded.seconds, cost = cost + excluded.cost''',
+                  uid, day, source[:40], name[:120], int(u.get('prompt_tokens') or 0), int(u.get('completion_tokens') or 0), round(seconds, 2), cost)
+    except Exception as e:
+        print(f'askcat: usage not recorded: {type(e).__name__}')
+
+
+@app.route.get('/usage')
+def get_usage(user, days: int = 30):
+    days = max(1, min(days, 366))
+    since = time.strftime('%Y-%m-%d', time.localtime(time.time() - (days - 1) * 86400))
+    rows = _db().q('select day, source, model, requests, prompt, completion, seconds, cost from askcat_usage where user_id = ? and day >= ? order by day, source, model',
+                   user['id'], since)
+    server = {r['name'] for r in _db().q('select name from askcat_sources')} | {LOCAL_IMAGES}
+    return {'days': days, 'rows': [{**dict(r), 'local': r['source'] in server} for r in rows]}
+
+
+
+# ---------- pictures made by a model (OpenAI's images, Gemini's Imagen through its OpenAI-compatible endpoint) ----------
+# Asked of the provider, and kept in the account's storage (askcat's space, Images: dbcat shows it), the node given back.
+EDITS = re.compile(r'gpt-image', re.I)  # (of the providers': those whose /images/edits takes a picture and words)
+IMAGE_MODELS = re.compile(r'(gpt-image|dall-e|imagen|image-generation|flux|stable-diffusion|sdxl)', re.I)
+SIZES = {'1024x1024', '1024x1536', '1536x1024', '1792x1024', '1024x1792', 'auto'}
+
+
+# A picture takes a while (a provider: seconds to a minute; the server's own image server: tens of seconds on a GPU, minutes on a CPU,
+# more for its first, as it loads the model), and the hub gives up on a request after 30 s: so it's a run, as an answer is. POST
+# /images starts it; what it made comes over the bus ('image' messages from core) and from GET /images/{run}; POST /images/{run}/stop.
+_image_runs: dict[tuple[int, str], dict] = {}
+LOCAL_IMAGES = 'pictures'   # (the server's own image server: its one model is `pictures/local`)
+LOCAL_IMAGE_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=60.0, pool=10.0)
+
+
+def _image_setting(key: str) -> str:
+    try:
+        with open(Path(app.core.config.data_dir) / 'config.toml', 'rb') as f:
+            v = (tomllib.load(f).get('askcat') or {}).get(key)
+        return v.strip() if isinstance(v, str) else ''
+    except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        return ''
+
+
+MODEL_FILE = re.compile(r'[^/\\]+\.(gguf|safetensors|ckpt|sft)$', re.I)
+NOT_DIFFUSION = re.compile(r'(vae|taesd|qwen|t5xxl|clip|llm|text_encoder|umt5|mmproj)', re.I)
+
+
+def picture_name_of(file: str) -> str:
+    """A model's file as a person names it: flux-2-klein-4b-Q8_0.gguf → FLUX.2 klein 4B"""
+    stem = re.sub(r'\.(gguf|safetensors|ckpt|sft)$', '', Path(file).name, flags=re.I)
+    stem = re.sub(r'[-_.](i?q\d(_[a-z0-9]+)*|f16|bf16|f32|fp16|fp8[a-z0-9_]*)$', '', stem, flags=re.I)
+    words = re.split(r'[-_ ]+', stem)
+    out = []
+    for i, w in enumerate(words):
+        lw = w.lower()
+        if lw in ('flux', 'sd', 'sdxl', 'sd3') and i + 1 < len(words) and re.fullmatch(r'\d+(\.\d+)?', words[i + 1]):
+            out.append(f'{w.upper()}.{words[i + 1]}'); words[i + 1] = ''
+        elif not w:
+            continue
+        elif lw in ('flux', 'sdxl', 'sd') or re.fullmatch(r'sd\d(\.\d)?', lw):
+            out.append(w.upper())
+        elif re.fullmatch(r'\d+(\.\d+)?[bm]', lw):
+            out.append(lw.upper())
+        else:
+            out.append(w)
+    return ' '.join(x for x in out if x)
+
+
+def picture_model_name(status) -> str | None:
+    """sd-server's model, from its status: a recipe's name, else its diffusion model's file (anywhere in the status), else none"""
+    if not isinstance(status, dict):
+        return None
+    if isinstance(status.get('recipe'), str) and status['recipe']:
+        return status['recipe']
+    files = []
+
+    def walk(x, key=''):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, k)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, key)
+        elif isinstance(x, str) and MODEL_FILE.search(x):
+            files.append((key, x))
+    walk(status)
+    main = next((f for k, f in files if 'diffusion' in k.lower()), None) or next((f for k, f in files if not NOT_DIFFUSION.search(f)), None)
+    return picture_name_of(main) if main else None
+
+
+def light_model() -> str:
+    """The small model of the server's own for a chat's name, follow-ups and milestones (`[askcat] light_model`): '' none, and none of that"""
+    m = os.environ.get('ASKCAT_LIGHT_MODEL')
+    m = m if m is not None else _image_setting('light_model')
+    m = (m or '').strip()
+    return m if not m or m.split('/')[0] in {r['name'] for r in _db().q('select name from askcat_sources')} else f'ollama/{m}'  # (a bare name: Ollama's)
+
+
+def image_url() -> str:
+    """The server's own image server (stable-diffusion.cpp's sd-server, which speaks OpenAI's images API): ASKCAT_IMAGE_URL, else
+    config.toml's [askcat] image_url, else none. The installer's to say; never an account's."""
+    url = os.environ.get('ASKCAT_IMAGE_URL')
+    if url is None and app.core is not None:
+        try:
+            with open(Path(app.core.config.data_dir) / 'config.toml', 'rb') as f:
+                url = (tomllib.load(f).get('askcat') or {}).get('image_url')
+        except (OSError, tomllib.TOMLDecodeError, AttributeError):
+            url = None
+    return (url or '').strip().rstrip('/')
+
+
+_edits: dict[str, tuple[float, bool]] = {}
+_picture_model: list[str] = []
+
+
+def picture_model() -> str:
+    """The image server's model, as it was last heard to be"""
+    return _picture_model[0] if _picture_model else 'the image server'
+
+
+
+
+async def local_images(timeout=3.0) -> dict:
+    """The image server's state: {url, up, model (what it has loaded, if it says), loaded}"""
+    url = image_url()
+    if not url:
+        return {'url': '', 'up': False, 'model': None, 'loaded': False, 'edits': False}
+    c = net.local_client()
+    try:
+        r = await c.get(url + '/v1/models', timeout=timeout)
+        up = r.status_code == 200
+        model, loaded = None, up
+        try:
+            st = await c.get(url + '/sdcpp/v1/models/status', timeout=timeout)
+            if st.status_code == 200:
+                d = st.json()
+                model = picture_model_name(d)
+                loaded = d.get('loaded', True) is not False and d.get('state') not in ('error', 'unloaded_error')
+        except (httpx.HTTPError, ValueError, AttributeError):
+            pass
+        model = model or _image_setting('image_model_name') or None
+        _picture_model[:] = [model] if isinstance(model, str) else []
+        # (whether it edits pictures too: asked with nothing, a route that's there says what's missing. Seldom: it doesn't change while it runs)
+        seen = _edits.get(url)
+        if up and (not seen or time.monotonic() - seen[0] > 300):
+            try:
+                seen = _edits[url] = (time.monotonic(), (await c.post(url + '/v1/images/edits', timeout=3)).status_code not in (404, 405, 501))
+            except httpx.HTTPError:
+                seen = None
+        return {'url': url, 'up': up, 'edits': bool(up and seen and seen[1]), 'model': model if isinstance(model, str) else None, 'loaded': loaded}
+    except httpx.HTTPError:
+        return {'url': url, 'up': False, 'model': None, 'loaded': False, 'edits': False}
+    finally:
+        await c.aclose()
+
+
+def _image_tell(uid, run, body):
+    post = getattr(app.core, 'bus_post', None)
+    if post:
+        try:
+            post(uid, {'from': 'core', 'to': 'askcat', 'type': 'image', 'id': secrets.token_hex(8), 'body': {'run': run, **body}})
+        except Exception:
+            pass
+
+
+async def _draw(user, model: str, prompt: str, size: str, secret, holder, on: bytes | None = None) -> tuple[bytes, str | None]:
+    """The picture's bytes, and the prompt as the provider rewrote it (if it did). `on`: a picture to be edited (PNG), else one is made"""
+    if model == f'{LOCAL_IMAGES}/local':
+        url = image_url()
+        if not url:
+            raise ProviderError(404, 'this server has no image server')
+        c = net.local_client()
+        try:
+            if on is not None:
+                r = await c.post(url + '/v1/images/edits', data={'prompt': prompt, 'n': '1', 'size': size, 'output_format': 'png'}, files=[('image[]', ('picture.png', on, 'image/png'))], timeout=LOCAL_IMAGE_TIMEOUT)
+            else:
+                r = await c.post(url + '/v1/images/generations', json={'prompt': prompt, 'n': 1, 'size': size if size != 'auto' else '1024x1024', 'output_format': 'png'},
+                                 timeout=LOCAL_IMAGE_TIMEOUT)
+        except httpx.HTTPError as e:
+            raise ProviderError(502, f'the image server could not be reached: {type(e).__name__}') from None
+        finally:
+            await c.aclose()
+        if r.status_code == 503 and 'model_not_loaded' in r.text:
+            raise ProviderError(503, 'the image server has no model yet')
+        if r.status_code >= 400:
+            raise no_room(r.text) or error_of(r.status_code, r.text, 'the image server')
+        got = (r.json().get('data') or [{}])[0]
+    else:
+        provider, own_name = _resolve(user, model, secret, holder)
+        if not isinstance(provider, OpenAI):
+            await provider.client.aclose()
+            raise ProviderError(400, f'{model} makes no pictures here')
+        ask = {'model': own_name, 'prompt': prompt, 'n': 1, 'size': size}
+        if not own_name.startswith('gpt-image'):
+            ask['response_format'] = 'b64_json'
+        try:
+            if on is not None:
+                # (OpenAI's: three sizes; the one shaped most like the picture)
+                w, h = (int(x) for x in size.split('x'))
+                form = {'model': own_name, 'prompt': prompt, 'n': '1', 'size': '1024x1024' if 0.8 < w / h < 1.25 else '1536x1024' if w > h else '1024x1536'}
+                r = await provider._send('POST', '/images/edits', data=form, files=[('image[]', ('picture.png', on, 'image/png'))], headers=provider.headers())
+            else:
+                r = await provider._send('POST', '/images/generations', json=ask, headers=provider.headers())
+            got = (r.json().get('data') or [{}])[0]
+        finally:
+            await provider.client.aclose()
+    if not isinstance(got, dict) or not got.get('b64_json'):
+        raise ProviderError(502, 'no picture came back')
+    try:
+        return base64.b64decode(got['b64_json']), got.get('revised_prompt')
+    except (ValueError, TypeError):
+        raise ProviderError(502, 'no picture came back') from None
+
+
+def _chats_picture(user, node, chat, temp: bool) -> bytes:
+    """A picture this chat of the account's has, read: the one thing that's edited. (A temporary chat is known to the server by its files alone: those noted as its
+    own, and those its page says it holds, as one drawn just like a picture that was there is that one)"""
+    from corecat.storage.store import StoreError, Who
+    if not isinstance(node, str) or not 0 < len(node) <= 64:
+        raise HTTPException(400, 'edit: {node, notes, marks}')
+    store, who = app.core.store, Who(user, 'askcat', picks=True)
+    try:
+        n, o = dict(store.need(who, node, 'read')), dict(store.object_of(who, node))
+    except StoreError:
+        raise HTTPException(404, 'no such picture') from None
+    row = _db().one('select chat, temp from askcat_files where user_id = ? and node = ?', user['id'], n['id'])
+    here = bool(row and (row['temp'] if temp else chat and row['chat'] == chat)) or (temp and made._held(_db(), user['id'], n['id']))
+    if not here and not temp and chat:
+        from . import trash
+        mine = trash.chats_of(_db(), user['id']).get(chat)
+        here = bool(mine) and node in trash.nodes_of({chat: mine})
+    if not here or n['account'] != user['id']:
+        raise HTTPException(404, 'no such picture in this chat')
+    if o.get('locked') or (o.get('type') or '').split(';')[0] not in attach.PICTURES or o['size'] > edit.MOST_BYTES:
+        raise HTTPException(400, 'not a picture that can be edited')
+    return attach._bytes(store, o)
+
+
+def _keep_picture(uid, keep, model, state):
+    """A picture done, put among the account's chats by the server itself, as a written answer is (_keep_answer): there even if its page has gone"""
+    n = state['node']
+    turn = {'id': keep['id'], 'role': 'assistant', 'content': state['revised'] or '', 'model': model, 'at': keep['at'], 'took_ms': state['took_ms'],
+            **({'files': [{'node': n['id'], 'name': n['name'], 'type': n.get('type') or 'image/png', 'size': n.get('size') or 0, 'own': True}]} if n else {'error': state['error']['message']})}
+    db, core, oid = _db(), app.core, f"answer-{keep['id']}"
+    with db.lock:
+        if not db.one('select 1 from sync_ops where user_id = ? and app = ? and op_id = ?', uid, 'askcat', oid):
+            db.run('insert into sync_ops (user_id, app, seq, op_id, device, at, body) values (?, ?, ?, ?, ?, ?, ?)', uid, 'askcat', core.sync_head(uid, 'askcat') + 1, oid, 'askcat-server', time.time(),
+                   json.dumps({'k': 'turn', 'chat': keep['chat'], 'turn': turn}, separators=(',', ':')))
+    core.notify([uid], 'head', {'app': 'askcat', 'head': core.sync_head(uid, 'askcat')})
+
+
+@app.route.post('/images')
+async def make_image(user, body, request):
+    """{run, model, prompt, size?, keep?, edit? {node, notes, marks}}: a picture made, or one of the chat's edited (edit.py; the one it's made of stays as it is), kept in the account's storage (askcat/Images); told
+    over the bus as it's done"""
+    rpm = _access(user)
+    run = body.get('run')
+    if not isinstance(run, str) or not RUN_ID.match(run):
+        raise HTTPException(400, 'run: an id of the page\'s')
+    if (user['id'], run) in _image_runs:
+        raise HTTPException(409, 'that run is there already')
+    lane = _lane(body.get('model'))
+    _room(user, lane)
+    _pace(user, rpm)
+    secret, holder = _holder(request)
+    prompt, size = body.get('prompt'), body.get('size') or '1024x1024'
+    change = body.get('edit')
+    if change is None and (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000):
+        raise HTTPException(400, 'prompt: what to draw')
+    if size not in SIZES:
+        raise HTTPException(400, f'size: one of {", ".join(sorted(SIZES))}')
+    model = body.get('model')
+    if model != f'{LOCAL_IMAGES}/local':
+        provider, _ = _resolve(user, model, secret, holder)  # (refused now, not in the run: no such model, no key here)
+        ok = isinstance(provider, OpenAI) and (change is None or bool(EDITS.search(model)))
+        await provider.client.aclose()
+        if not ok:
+            raise HTTPException(400, f'{model} makes no pictures here' if change is None else f'{model} can\'t edit a picture')
+    elif not image_url():
+        raise HTTPException(404, 'this server has no image server')
+    temp = body.get('temp') is True  # (of a temporary chat: not named by its words, and deleted with it)
+    chat = body.get('chat') if isinstance(body.get('chat'), str) and 0 < len(body['chat']) <= 64 else None
+    keep, picture = None if temp else _keep_of(body.get('keep')), None
+    if change is not None:
+        if not isinstance(change, dict):
+            raise HTTPException(400, 'edit: {node, notes, marks}')
+        if model == f'{LOCAL_IMAGES}/local' and not (await local_images())['edits']:
+            raise HTTPException(400, "the image server can't edit a picture")
+        data = await asyncio.to_thread(_chats_picture, user, change.get('node'), chat, temp)
+        try:
+            picture = await asyncio.to_thread(edit.opened, data)
+            change = edit.checked(change, prompt or '', *picture.size)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        if (user['id'], run) in _image_runs:  # (asked twice while that was read)
+            raise HTTPException(409, 'that run is there already')
+    state = _image_runs[(user['id'], run)] = {'user': {'id': user['id'], 'created_at': user['created_at']}, 'temp': temp, 'done': False, 'node': None, 'revised': None, 'error': None, 'stopped': False, 'ended': 0.0, 'task': None, 'waiting': None, 'took_ms': None, 'kept': False}
+
+    async def go():
+        began = time.monotonic()
+
+        def begins():
+            nonlocal began
+            began = time.monotonic()
+
+        def moved(ahead):
+            state['waiting'] = ahead
+            _image_tell(user['id'], run, {'done': False, 'waiting': ahead})
+
+        asked, on, wide = (prompt or '').strip(), None, size
+
+        async def drawn():
+            yield await _draw(user, model, asked, wide, secret, holder, on)
+
+        chunks = _in_turn(user, lane, drawn, moved, _session(request), begins)
+        try:
+            if change is not None:
+                # (put into English before its turn: the model that does it is the chats' own, and has its own order)
+                asked = edit.words(await edit.english(sys.modules[__name__], change))
+                on, (w, h) = await asyncio.to_thread(edit.sent, picture, change)
+                wide = f'{w}x{h}'
+            data, revised = await anext(chunks)
+            await chunks.aclose()  # (drawn: the next one's turn, while this is put away)
+            state['took_ms'] = int((time.monotonic() - began) * 1000)
+            kind = 'image/jpeg' if data[:3] == b'\xff\xd8\xff' else 'image/webp' if data[8:12] == b'WEBP' else 'image/png'
+            name = f"{time.strftime('%Y-%m-%d %H.%M.%S')} {'picture' if temp else re.sub(r'[^\w -]+', '', prompt or (change['notes'][0]['text'] if change else ''))[:40].strip() or 'picture'}.{kind.split('/')[1].replace('jpeg', 'jpg')}"
+            # (cut and hashed on a thread: a plain one, as this is a task of its own, not a request's)
+            if not accounts.same(_db(), user):
+                raise asyncio.CancelledError('off')
+            put_at = time.time()
+            state['node'] = await asyncio.to_thread(lambda: app.core.store.ingest(user['id'], 'askcat', data, name, type=kind, folder=('Images',)))
+            # (one of the same content there already is that one: not askcat's, so not noted)
+            made.note(app.core, user['id'], state['node']['id'], 'picture', chat, temp, since=put_at)
+            state['revised'] = revised if change is None else None  # (an edit's words are the page's: what was asked is in the question)
+        except gate.Full:
+            state['error'] = {'status': 429, 'message': f'{gate.MOST} answers of this account are waiting already: let one finish first'}
+        except ProviderError as e:
+            state['error'] = {'status': e.status, 'message': e.message}
+        except asyncio.CancelledError:
+            state['stopped'] = True
+        except Exception as e:
+            state['error'] = {'status': 500, 'message': f'askcat failed: {type(e).__name__}'}
+        finally:
+            await chunks.aclose()
+            state['waiting'] = None
+            state['ended'] = time.monotonic()
+            _record_usage(user['id'], model, {}, time.monotonic() - began, user)
+            if not accounts.same(_db(), user):
+                state['done'] = True
+                return _let_go(user['id'])
+            if keep and (state['node'] or state['error']):
+                try:
+                    state['kept'] = _keep_in_order(user['id'], keep['chat'], lambda: _keep_picture(user['id'], keep, model, state))
+                except Exception as e:
+                    print(f'askcat: the picture could not be kept: {type(e).__name__}')
+            state['done'] = True  # (with all there is to say of it)
+            _image_tell(user['id'], run, _image_out(state))
+            if temp:
+                _gone_soon(_image_runs, (user['id'], run))
+
+    for k, r in list(_image_runs.items()):
+        if r['done'] and time.monotonic() - r['ended'] > RUN_KEEP:
+            del _image_runs[k]
+    state['task'] = asyncio.create_task(go())
+    _under_way(user, state['task'])
+    state['task'].add_done_callback(lambda _: state.update(done=True, ended=state['ended'] or time.monotonic()))
+    return {'run': run}
+
+
+def _image_out(r):
+    return {'done': r['done'], 'kept': r['kept'], 'node': r['node'], 'revised': r['revised'], 'error': r['error'], 'stopped': r['stopped'], 'waiting': r['waiting'], 'took_ms': r['took_ms']}
+
+
+@app.route.get('/images/{run}')
+def image_state(user, run: str):
+    r = _image_runs.get((user['id'], run))
+    if not r:
+        raise HTTPException(404, 'no such run')
+    return _image_out(r)
+
+
+@app.route.post('/images/{run}/stop')
+def stop_image(user, run: str):
+    r = _image_runs.get((user['id'], run))
+    if not r:
+        raise HTTPException(404, 'no such run')
+    if not r['done'] and r['task']:
+        r['task'].get_loop().call_soon_threadsafe(r['task'].cancel)
+    return {'ok': True}
+
+
+
+# ---------- what's left (Usage) ----------
+# Where a provider tells it: Anthropic's and OpenAI's rate limits,
+# as their last answer's headers said (what's left this minute, not money: their APIs don't tell a key's money); the server's own: no
+# limit. And the server's own limit for the account (requests a minute), as it stands.
+_limits: dict[tuple[int, str], tuple[float, dict]] = {}
+DASHBOARDS = {'openai': 'https://platform.openai.com/usage', 'anthropic': 'https://console.anthropic.com/settings/usage',
+              'gemini': 'https://aistudio.google.com/usage', 'mistral': 'https://console.mistral.ai/usage', 'deepseek': 'https://platform.deepseek.com/usage',
+              'xai': 'https://console.x.ai', 'groq': 'https://console.groq.com/settings/usage'}
+
+
+def _dashboard(row) -> str | None:
+    host = row['base'].split('/')[2] if '//' in row['base'] else ''
+    for key, url in DASHBOARDS.items():
+        if key in host or (key == 'anthropic' and row['kind'] == 'anthropic') or (key == 'gemini' and 'googleapis' in host):
+            return url
+    return None
+
+
+def _rate(headers: dict) -> dict:
+    """The rate-limit headers, as {requests: {left, of, resets}, tokens: {...}, input: …, output: …}"""
+    out = {}
+    for h, v in headers.items():
+        m = re.match(r'^(?:anthropic-ratelimit|x-ratelimit)-(?:(requests|tokens|input-tokens|output-tokens)-(remaining|limit|reset)|(remaining|limit|reset)-(requests|tokens))$', h)
+        if not m:
+            continue
+        what, field = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+        out.setdefault(what, {})[{'remaining': 'left', 'limit': 'of', 'reset': 'resets'}[field]] = v
+    return out
+
+
+@app.route.get('/limits')
+def limits(user):
+    rpm = _access(user)
+    now = time.monotonic()
+    out = {'server': {'rpm': rpm, 'left': max(0, rpm - sum(1 for t in _recent[user['id']] if now - t <= 60)) if rpm > 0 else None}, 'providers': []}
+    for row in _db().q('select * from askcat_providers where user_id = ? order by name', user['id']):
+        one = {'name': row['name'], 'dashboard': _dashboard(row)}
+        seen = _limits.get((user['id'], row['name']))
+        if seen:
+            one['rate'], one['seen_at'] = _rate(seen[1]), seen[0]
+        out['providers'].append(one)
+    return out

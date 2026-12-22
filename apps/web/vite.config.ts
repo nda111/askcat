@@ -1,0 +1,71 @@
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react'
+import corecatUi from '@corecat/ui/vite'
+import { build, defineConfig, type Plugin } from 'vite'
+
+// The published page connects nowhere but its own site: the user's server is reached through the hub (src/hub.ts: corecat's hidden
+// frame, by messages), which is the one frame of another site it puts in. No provider is ever asked from the page: the server asks them.
+// Nothing inline, nothing evaluated, no plugins, no forms.
+// A test build (ASKCAT_TEST=1, into dist-test: never the one published) also takes a server and hub on this computer, over http.
+const TEST = !!process.env.ASKCAT_TEST
+const LOCAL = TEST ? ' http://localhost:* http://127.0.0.1:* http://*.localhost:*' : ''
+const CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
+  `img-src 'self' blob: data: https:${LOCAL}`, "font-src 'self' data:", `connect-src 'self' blob: https:${LOCAL}`, "worker-src 'self'",
+  `frame-src 'self' https:${LOCAL}`, "object-src 'none'", "base-uri 'self'", "form-action 'none'",
+].join('; ')
+const csp: Plugin = {
+  name: 'askcat-csp',
+  apply: 'build',
+  transformIndexHtml: () => [{ tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: CSP }, injectTo: 'head-prepend' }],
+}
+
+// Vega, for the frame charts are drawn in (src/figure/vega.ts, public/figure.html): one script by itself, which the page reads as text when there's first a chart, and hands to the frame
+let drawn: Promise<string> | undefined
+const chartScript = () => (drawn ??= build({
+  configFile: false, logLevel: 'error', publicDir: false, define: { 'process.env.NODE_ENV': '"production"' },
+  build: { write: false, minify: true, lib: { entry: fileURLToPath(new URL('src/figure/vega.ts', import.meta.url)), formats: ['iife'], name: 'askcatVega' } },
+}).then((r) => ([r].flat() as { output: { type: string; code?: string }[] }[])[0]!.output.find((x) => x.type === 'chunk')!.code!))
+const charts: Plugin = {
+  name: 'askcat-charts',
+  configureServer: (server) => { server.middlewares.use('/figure-vega.js', (_, res) => { void chartScript().then((code) => { res.setHeader('Content-Type', 'text/javascript'); res.end(code) }) }) },
+  async generateBundle() { this.emitFile({ type: 'asset', fileName: 'figure-vega.js', source: await chartScript() }) },
+}
+
+// What others wrote that's in the page: each package it's made of, with its licence (as dbcat's), for About's "Open source used"
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
+type Package = { name: string; version: string; license?: string; dependencies?: Record<string, string> }
+const notices = new Map<string, string>()
+function note(dir: string, name: string) {
+  let at = dir
+  while (!existsSync(`${at}/node_modules/${name}/package.json`)) {
+    if (dirname(at) === at) return
+    at = dirname(at)
+  }
+  const there = realpathSync(`${at}/node_modules/${name}`), about = JSON.parse(readFileSync(`${there}/package.json`, 'utf8')) as Package, key = `${about.name} ${about.version}`
+  if (notices.has(key)) return
+  const texts = readdirSync(there, { withFileTypes: true }).filter((f) => f.isFile()).map((f) => f.name).filter((f) => /^(licen[cs]e|copying|notice)/i.test(f) && !/\.(js|ts|json)$/i.test(f)).map((f) => readFileSync(`${there}/${f}`, 'utf8').trim())
+  notices.set(key, name.startsWith('@corecat/') ? '' : `${key}${about.license ? ` (${about.license})` : ''}\n\n${texts.join('\n\n')}`)
+  for (const next of Object.keys(about.dependencies ?? {})) note(there, next)
+}
+for (const name of Object.keys((JSON.parse(readFileSync(here('package.json'), 'utf8')) as Package).dependencies ?? {})) note(here('.'), name)
+// (the fonts corecat keeps: every page's letters)
+const fonts = realpathSync(['.', '..', '../..'].map((up) => here(`${up}/node_modules/@corecat/ui`)).find((at) => existsSync(at))!) + '/src/fonts'
+notices.set('ui-fonts', [['archivo', 'Archivo: Latin letters'], ['pretendard', 'Pretendard: Korean']].map(([dir, what]) => `${what} (OFL-1.1)\n\n${readFileSync(`${fonts}/${dir}/OFL.txt`, 'utf8').trim()}`).join('\n\n'))
+// (not in the page nor in askcat's wheel: installed with it, from PyPI, to install a workspace's packages)
+notices.set('uv', `uv (MIT OR Apache-2.0): installed beside askcat's server part, unchanged; https://github.com/astral-sh/uv\n\n${readFileSync(here('../plugin/uv-LICENSE-MIT.txt'), 'utf8').trim()}`)
+const told = `THIRD-PARTY NOTICES\n\naskcat is made with the software below, each under its own licence.\naskcat's own licence is another: the GNU Affero General Public License, version 3 (the file LICENSE).\nThis file is written by the build (apps/web/vite.config.ts).\n\n${[...notices].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, text]) => text || []).join(`\n\n${'-'.repeat(80)}\n\n`)}\n`
+for (const to of [here('../../THIRD_PARTY_NOTICES.txt'), here('public/licenses.txt')]) if (!existsSync(to) || readFileSync(to, 'utf8') !== told) writeFileSync(to, told)
+
+export default defineConfig({
+  define: { __TEST__: JSON.stringify(TEST), __VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version), __BUILT__: JSON.stringify(new Date().toISOString()) },
+  base: './',
+  // (corecatUi first: React loaded once, the app's; and corecat's loading between pages in each)
+  // (corecat beside it while 2.0 is made: its own vite types, the same in all but name)
+  plugins: [corecatUi() as unknown as Plugin, react(), tailwindcss(), csp, charts],
+  server: { port: 5178, strictPort: true },
+  build: { rollupOptions: { input: [here('index.html'), here('privacy.html')] } },
+})
