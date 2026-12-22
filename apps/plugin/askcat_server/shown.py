@@ -11,17 +11,22 @@ import json
 import re
 import secrets
 
-from . import curves
+from . import curves, three
 
 CONTROLS = ('range', 'select', 'radio', 'checkbox')
-FENCE = {'chart': 'vega-lite', 'svg': 'svg'}
+FENCE = {'chart': 'vega-lite', 'svg': 'svg', '3d': 'plotly-3d'}
 MOST, LONG, WRONG, POINTS = 4, 100_000, 2, 5000   # (an answer's figures, at most; a figure's letters; how often one that's wrong is given back; a plotted function's points)
 MARK = re.compile(r'^!\[([^\]\n]*)\]\(askcat:([A-Za-z0-9_-]{1,64})\)[ \t]*$', re.M)
-BLOCK = re.compile(r'^(`{3,})(vega-lite|svg) show:([0-9a-f]{12})[ \t]*\n(.*?)\n\1[ \t]*$', re.M | re.S)
+BLOCK = re.compile(r'^(`{3,})(vega-lite|svg|plotly-3d) show:([0-9a-f]{12})[ \t]*\n(.*?)\n\1[ \t]*$', re.M | re.S)
 
 
 def _line(text, most=200) -> str:
     return re.sub(r'[\[\]()`<>\\]', '', ' '.join(str(text or '').split()))[:most].strip()
+
+
+def _caption(text, most=200) -> str:
+    """A chart's caption, inside its own data: its brackets kept, as in "sin(x)" (as words it goes through _line)"""
+    return re.sub(r'[`<>\\]', '', ' '.join(str(text or '').split()))[:most].strip()
 
 
 class Shown:
@@ -75,6 +80,7 @@ SAYS = {
     'draw_picture': '- draw_picture: the person asks you to draw, paint, make or change a picture of something: a scene, a person, an animal, a thing, a logo, art, a photo. Do it at once, without asking back.',
     'show_chart': '- show_chart: numbers to compare, a change over time, parts of a whole; or a chart or a graph of numbers is asked for, also when they say "draw" it.',
     'show_function': '- show_function: a formula of x to plot, or to play with by sliders: y = ..., a wave, growth, interest over the years, a curve; also when they say "draw" it.',
+    'show_3d': '- show_3d: only what needs a third dimension: a function of two variables, z = f(x, y); points or a path in space; a shape or a solid. Anything flat is clearer with show_chart or show_function.',
     'show_figure': '- show_figure: a structure, a process, a cycle, geometry or a layout to explain; or a diagram, a flowchart or a figure is asked for, also when they say "draw" it; or an animation.',
 }
 
@@ -196,7 +202,7 @@ def tools(shown: Shown, tongue: str = 'the language of the person') -> list:
         if len(shown.figures) >= MOST:
             return 'No more figures in this answer. Go on in words.'
         try:
-            spec = curves.spec(a.get('formula'), a.get('from'), a.get('to'), a.get('sliders'), _line(a.get('alt')), _line(a.get('x_name'), 60), _line(a.get('y_name'), 60))
+            spec = curves.spec(a.get('formula'), a.get('from'), a.get('to'), a.get('sliders'), _caption(a.get('alt')), _caption(a.get('x_name'), 60), _caption(a.get('y_name'), 60))
         except curves.Wrong as e:
             return wrong(str(e))
         shown.figure('chart', json.dumps(spec, ensure_ascii=False))
@@ -216,6 +222,19 @@ def tools(shown: Shown, tongue: str = 'the language of the person') -> list:
             return wrong('it is too long: fewer numbers')
         shown.figure('chart', code)
         return seen(spec)
+
+    def solid(v, a) -> str:
+        if len(shown.figures) >= MOST:
+            return 'No more figures in this answer. Go on in words.'
+        try:
+            spec = three.spec(a.get('formula'), a.get('traces'), a.get('x_from'), a.get('x_to'), a.get('y_from'), a.get('y_to'), _caption(a.get('alt')), (_caption(a.get('x_name'), 60), _caption(a.get('y_name'), 60), _caption(a.get('z_name'), 60)))
+        except three.Wrong as e:
+            return wrong(str(e))
+        code = json.dumps(spec, ensure_ascii=False, separators=(',', ':'))
+        if len(code) > LONG * 4:
+            return wrong('it is too long: fewer points')
+        shown.figure('3d', code)
+        return f'The person sees the 3D chart in your answer now, and can turn it by dragging. Say in {tongue}, in one to three sentences, what it shows. No code.'
 
     def figure(v, a) -> str:
         if len(shown.figures) >= MOST:
@@ -244,6 +263,14 @@ def tools(shown: Shown, tongue: str = 'the language of the person') -> list:
                   'name': st('The letter, as in the formula'), 'label': st('What it is, in the language of the person'), 'min': {'type': 'number'}, 'max': {'type': 'number'}, 'value': {'type': 'number', 'description': 'Where it begins'}}, 'required': ['name', 'min', 'max', 'value']}},
               'x_name': st('What x is, in the language of the person'), 'y_name': st('What y is'), 'alt': st('One sentence of what it shows, in the language of the person')},
              None, 'read', function, optional=('sliders', 'x_name', 'y_name', 'alt')),
+        Tool('show_3d', 'Show a chart in three dimensions, which the person can turn: a surface of z = f(x, y), points or lines in space, a solid.',
+             {'formula': st('For a surface: z as a formula of x and y, such as "sin(x)*cos(y)" or "x^2 - y^2". Known: + - * / ^, sin, cos, tan, exp, log, sqrt, abs, pi, e'),
+              'x_from': st('Where x begins, for a formula: "-5", "-pi"'), 'x_to': st('Where x ends'), 'y_from': st('Where y begins'), 'y_to': st('Where y ends'),
+              'traces': st('Instead of a formula, or beside it: the data, as a JSON list of Plotly traces: {"type": "scatter3d", "mode": "markers" or "lines", "x": [...], "y": [...], "z": [...]}; '
+                           '{"type": "surface", "z": [[...], ...]} (a row for each y); {"type": "mesh3d", "x", "y", "z", "i", "j", "k"} (corners, and the triangles between them; '
+                           'without i, j, k: the solid round the corners). Given numbers, such as people or things measured three ways: one scatter3d, not a formula'),
+              'x_name': st('What x is, in the language of the person'), 'y_name': st('What y is'), 'z_name': st('What z is'), 'alt': st('One sentence of what it shows, in the language of the person')},
+             None, 'read', solid, optional=('formula', 'x_from', 'x_to', 'y_from', 'y_to', 'traces', 'x_name', 'y_name', 'z_name', 'alt')),
         Tool('show_figure', 'Show a figure that explains, with lines, shapes, arrows and labels: a diagram, a tree, a flow, a cycle, geometry, a layout.',
              {'code': st('The whole SVG: <svg viewBox="0 0 600 400">...</svg>, with the labels in the language of the person. Something that moves: with <animate> and <animateTransform> in it, no script'),
               'alt': st('One sentence of what it shows, in the language of the person')},
@@ -258,8 +285,18 @@ def words(text: str) -> str:
     return MARK.sub(lambda m: f'({m.group(1)})' if m.group(1) else '', text)
 
 
+def _call_3d(code: str) -> dict:
+    """A 3D chart as the call that would make it again: its formula, if it was made of one, else its traces"""
+    try:
+        spec = json.loads(code)
+        made = spec.get('formula')
+        return {**(made if isinstance(made, dict) else {'traces': spec.get('data')}), **({'alt': spec['description']} if isinstance(spec.get('description'), str) else {})}
+    except (ValueError, AttributeError):
+        return {}
+
+
 def _about(kind: str, code: str) -> str:
-    if kind == 'vega-lite':
+    if kind in ('vega-lite', 'plotly-3d'):
         try:
             return _line(json.loads(code).get('description'))
         except (ValueError, AttributeError):
@@ -307,10 +344,10 @@ def history(messages: list, calls: bool, draws: bool, tools: set = frozenset()) 
                 pictures.append(x.group(2))
                 name, args, came = 'draw_picture', {'prompt': x.group(1)}, f'Picture {len(pictures)} is drawn, and the person sees it.'
             else:
-                name, args, came = ('show_chart', {'spec': x.group(4)}, 'The person sees the chart.') if x.group(2) == 'vega-lite' else ('show_figure', {'code': x.group(4)}, 'The person sees the figure.')
+                name, args, came = ('show_chart', {'spec': x.group(4)}, 'The person sees the chart.') if x.group(2) == 'vega-lite' else ('show_3d', _call_3d(x.group(4)), 'The person sees the 3D chart.') if x.group(2) == 'plotly-3d' else ('show_figure', {'code': x.group(4)}, 'The person sees the figure.')
             if x.re is not MARK or name == 'draw_picture':
                 was = None
-            if calls and (name in ('show_chart', 'show_figure') or (draws if name == 'draw_picture' else name in tools)):
+            if calls and (name in ('show_chart', 'show_figure', 'show_3d') or (draws if name == 'draw_picture' else name in tools)):
                 cid = f'call_{len(out)}_{len(said)}'
                 said += [{'role': 'assistant', 'content': before, 'tool_calls': [{'id': cid, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args, ensure_ascii=False)}}]},
                          {'role': 'tool', 'tool_call_id': cid, 'name': name, 'content': came}]

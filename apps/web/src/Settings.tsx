@@ -17,8 +17,12 @@ import { useModes } from './Permits'
 import { AllowedPackages } from './Packages'
 import { newModeSet, setDefaultModel, useChats } from './chats'
 import { t, type TextKey } from './i18n'
+import { ExportSection } from './Export'
+import { ImportSection } from './Import'
+import { PlanSection } from './ChatGPTPlan'
 import { MemorySection } from './Memory'
 import { canTake, modelName, parts, refreshModels, useModels } from './models'
+import { MyGroups } from './Servers'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 
@@ -35,6 +39,7 @@ export function Section({ id, icon, title, text, children }: { id: string; icon:
 }
 
 function AddKey({ onDone, start }: { onDone: () => void; start?: string | null }) {
+  const m = useModels()
   const [preset, setPreset] = useState(start && PRESETS.some((x) => x.id === start) ? start : PRESETS[0]!.id)
   const p = PRESETS.find((x) => x.id === preset)!
   const [name, setName] = useState(p.name), [base, setBase] = useState(p.base), [key, setKey] = useState(''), [busy, setBusy] = useState(false)
@@ -68,7 +73,7 @@ function AddKey({ onDone, start }: { onDone: () => void; start?: string | null }
       {p.keys && (
         <p className="text-muted-foreground text-xs break-keep" id="key-where">
           {t('keyWhere')} <a href={p.keys} target="_blank" rel="noopener noreferrer" className="text-primary fades-underline rounded-xs outline-none">{new URL(p.keys).hostname}</a>
-          {p.plan && <span id="key-only"> · {t('keyOnly', { plan: p.plan })}</span>}
+          {p.plan && <span id="key-only"> · {p.id === 'openai' && m.plan?.allowed ? t('keyOrPlan') : t('keyOnly', { plan: p.plan })}</span>}
         </p>
       )}
       <Button className="justify-self-end" id="key-add" disabled={busy || !name.trim() || !key.trim()} onClick={() => void add()}><Plus />{t('addKey')}</Button>
@@ -111,6 +116,7 @@ function MyKeys({ preset }: { preset: string | null }) {
         : (
           <Button variant="outline" className="self-start" id="add-key-open" onClick={() => setAdding(true)}><Plus />{t('addKey')}</Button>
         )}
+      <MyGroups />
     </Section>
   )
 }
@@ -184,12 +190,15 @@ export function SettingsDialog({ open, preset, onClose, admin }: { open: boolean
       <DialogContent id="settings" aria-describedby={undefined} className="flex max-h-[90dvh] flex-col sm:max-w-lg">
         <DialogHeader><DialogTitle>{t('settings')}</DialogTitle></DialogHeader>
         <ScrollArea firm slim className="-mx-6 min-h-0 flex-1"><div className="flex flex-col gap-7 px-6 pb-1">
-          <MyKeys key={preset ?? ''} preset={preset} />
+          <PlanSection focus={preset === 'chatgpt'} />
+          <MyKeys key={preset ?? ''} preset={preset === 'chatgpt' ? null : preset} />
           <DefaultModel />
           <SuitedModels />
           <NewMode />
           <MemorySection />
           <AllowedPackages />
+          <ExportSection />
+          <ImportSection />
           <TextSize />
         </div></ScrollArea>
         <DialogFooter className="items-center sm:justify-between">

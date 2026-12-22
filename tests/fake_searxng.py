@@ -16,7 +16,7 @@ def app(path):
     if u.path == '/die': os._exit(1)
     if u.path == '/self': return 200, json.dumps({'env': sorted(os.environ), 'path': sys.path, 'version': VERSION, 'pid': os.getpid(), 'settings': json.load(open(os.environ['SEARXNG_SETTINGS_PATH']))})
     on = [e['name'] for e in json.load(open(os.environ['SEARXNG_SETTINGS_PATH']))['engines']]
-    return 200, json.dumps({'results': [{'title': 'Found: ' + q.get('q', [''])[0], 'url': 'https://found.example/', 'content': 'some words', 'engines': on[:2]}], 'unresponsive_engines': [['duckduckgo', 'CAPTCHA']] if 'duckduckgo' in on else []})
+    return 200, json.dumps({'results': [{'title': 'Found: ' + q.get('q', [''])[0], 'url': 'https://found.example/', 'content': 'some words', 'engines': on[:2]}], 'unresponsive_engines': [['duckduckgo', 'CAPTCHA']] if 'duckduckgo' in on else [], 'infoboxes': [{'infobox': 'Cat', 'id': 'https://en.wikipedia.org/wiki/Cat', 'content': 'A small animal', 'engines': ['wikipedia'], 'urls': []}, 'odd'] if q.get('q', [''])[0].startswith('wiki') else []})
 '''
 SERVING = '''
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

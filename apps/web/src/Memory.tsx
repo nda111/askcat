@@ -16,6 +16,7 @@ import { Popover } from 'radix-ui'
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { toast } from 'sonner'
 import { chatOf, openChat, useChats, useRemembered, type Chat } from './chats'
+import { serviceName } from './Import'
 import { asMenuShuts, KEYS } from './commands'
 import { currentLang, t, useLang } from './i18n'
 import { clearMemory, dropFromChats, dropMemory, loadMemory, putBack, setMemory, undoMemory, useMemories, writeMemory, type Memory } from './memory'
@@ -152,7 +153,8 @@ function Row({ m, editing, onEdit, onRemove }: { m: Memory; editing: boolean; on
       <div className="focus-visible:bg-selected/60 flex items-start gap-1 px-3 py-2 outline-none" tabIndex={0} data-row="">
         <div className="min-w-0 flex-1 pt-0.5">
           <p className="text-sm [overflow-wrap:anywhere] break-keep select-text" data-memory-text="">{m.text}</p>
-          <p className="text-muted-foreground text-xs">{dateOf(m.changed)} · {t(m.own ? 'memoryAsked' : 'memoryBySelf')}</p>
+          <p className="text-muted-foreground text-xs">{dateOf(m.changed)} · {t(m.own ? 'memoryAsked' : 'memoryBySelf')}
+            {m.came && <> · <span data-memory-came={m.came.service} className="text-foreground/80">{t('memoryCame', { name: serviceName(m.came.service), day: m.came.at ? dateOf(m.came.at / 1000) : '' }).trim()}</span></>}</p>
         </div>
         {source && <Button size="icon-sm" variant="ghost" aria-label={t('memoryFrom')} title={t('memoryFrom')} data-memory-source="" onClick={() => goToSource(m)}><MessageSquare /></Button>}
         <Button size="icon-sm" variant="ghost" aria-label={t('memoryEdit')} title={`${t('memoryEdit')} (F2)`} data-memory-edit="" onClick={() => onEdit(true)}><Pencil /></Button>

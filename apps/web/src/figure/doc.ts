@@ -1,7 +1,7 @@
 // The page a figure is, for its frame (public/figure.html): askcat's few words of script first (how high it is, what went wrong, whether it's still alive, its picture when asked for), then the chart or the
 // SVG. No script of the model's runs in it: only askcat's have the page's nonce. (A page with a script of the model's was tried and left out: a script can always send its own frame to another address, and the browser connects
 // there, looking the name up, before any policy refuses it. .claude/tasks/18_handover_dev22.md, 3a.) What's told from there is taken as a stranger's all the same.
-export type Kind = 'vega-lite' | 'svg'
+export type Kind = 'vega-lite' | 'svg' | 'plotly-3d'
 
 /** (run in the frame, as text: it may use nothing from here) */
 const BOOT = `(() => {
@@ -74,6 +74,8 @@ const BOOT = `(() => {
   document.readyState === 'loading' ? addEventListener('DOMContentLoaded', watch) : watch()
 })()`
 const safe = (js: string) => js.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--')
+/** What the frame says when the browser can't draw in 3D */
+export const NO_WEBGL = 'askcat:no-webgl'
 export const FONT = "'Archivo', 'Pretendard Adjusted', system-ui, sans-serif"
 
 /** A chart's controls, as near corecat's as plain fields get. (A finger on a slider moves the slider, never the chat behind; a figure takes its own width, so a value that grows moves nothing) */
@@ -94,15 +96,22 @@ const controls = (dark: boolean) => `
 #tip { position: fixed; z-index: 9; pointer-events: none; opacity: 0; transition: opacity .12s; max-width: 80%; padding: 4px 8px; border-radius: 6px; font-size: 12px; background: ${dark ? '#3a3733' : '#2b2a27'}; color: #fff; white-space: pre-wrap; overflow-wrap: anywhere; } #tip b { font-weight: 600; }`
 
 /** The whole page for it. A chart goes by the app's light or dark; a figure drawn by hand is on white in both, as models draw for that. No script runs but askcat's, told by `nonce` */
-export function docOf(kind: Kind, code: string, { dark, big, lang, vega }: { dark: boolean; big: boolean; lang: string; vega?: string }): string {
-  const plain = kind !== 'vega-lite', nonce = crypto.randomUUID().replace(/-/g, ''), run = (js: string) => `<script nonce="${nonce}">${js}</script>`
+export function docOf(kind: Kind, code: string, { dark, big, lang, vega }: { dark: boolean; big: boolean; lang: string; /** the chart's script: Vega's, or Plotly's for 3D */ vega?: string }): string {
+  const plain = kind === 'svg', nonce = crypto.randomUUID().replace(/-/g, ''), run = (js: string) => `<script nonce="${nonce}">${js}</script>`
   const head = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'"><meta name="color-scheme" content="${!plain && dark ? 'dark' : 'light'}"><style>
 html { color-scheme: ${plain || !dark ? 'light' : 'dark'}; ${plain ? 'background: #fff;' : 'background: transparent;'} } body { margin: 0; font: 14px/1.5 ${FONT}; } svg text { font-family: ${FONT}; }
-${kind === 'svg' ? `body > svg { display: block; margin: auto; max-width: 100%; height: auto; ${big ? 'width: 100%; max-height: 100vh;' : 'max-height: 560px;'} }` : 'body { overflow: hidden } #chart svg { display: block; max-width: 100%; height: auto }' + controls(dark)}
+${kind === 'plotly-3d' ? `body { overflow: hidden } #chart { height: ${big ? '100vh' : '380px'}; touch-action: none } .modebar { background: transparent !important } .modebar-btn path { fill: ${dark ? '#a8a49c' : '#6b675f'} !important }` : kind === 'svg' ? `body > svg { display: block; margin: auto; max-width: 100%; height: auto; ${big ? 'width: 100%; max-height: 100vh;' : 'max-height: 560px;'} }` : 'body { overflow: hidden } #chart svg { display: block; max-width: 100%; height: auto }' + controls(dark)}
 </style>${run(safe(BOOT))}`
   if (kind === 'vega-lite') {
     return `${head}${run(safe(vega ?? ''))}</head><body><div id="chart" role="img"></div><form id="controls"></form>${run(`
 __askcat.fonts.then(() => __askcatChart(${safe(JSON.stringify(code).replace(/\u2028|\u2029/g, ' '))}, document.getElementById('chart'), document.getElementById('controls'), { dark: ${dark}, font: ${JSON.stringify(FONT)} })).then((m) => { __askcat.made = m; __askcat.ready() }, (e) => __askcat.wrong(e))`)}</body></html>`
+  }
+  if (kind === 'plotly-3d') {
+    // (no WebGL here: said in its place, the specification still to be seen and saved)
+    // (Plotly looks in localStorage, which a frame with no origin of its own hasn't: a store that keeps nothing, in its place)
+    const shelf = 'try { localStorage } catch { const k = new Map(); Object.defineProperty(window, "localStorage", { configurable: true, value: { getItem: (x) => (k.has(x) ? k.get(x) : null), setItem: (x, v) => k.set(x, String(v)), removeItem: (x) => k.delete(x), clear: () => k.clear(), key: () => null, get length() { return k.size } } }) }'
+    return `${head}${run(shelf)}${run(safe(vega ?? ''))}</head><body><div id="chart" role="img"></div>${run(`
+__askcat.fonts.then(() => __askcat3d(${safe(JSON.stringify(code).replace(/\u2028|\u2029/g, ' '))}, document.getElementById('chart'), { dark: ${dark}, font: ${JSON.stringify(FONT)} })).then((m) => { __askcat.made = m; __askcat.ready() }, (e) => __askcat.wrong(e && e.nowebgl ? '${NO_WEBGL}' : e))`)}</body></html>`
   }
   return `${head}</head><body>${inert(code)}${run(`__askcat.fonts.then(() => { const el = document.querySelector('body > svg'); if (!el) return __askcat.wrong('no <svg>'); try { __askcat.widened(el) } catch {} __askcat.made = __askcat.ofSvg(el); __askcat.ready() })`)}</body></html>`
 }

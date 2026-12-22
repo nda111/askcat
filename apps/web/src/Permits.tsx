@@ -13,7 +13,7 @@ import type { Mode, Said } from './api'
 import { answerAsk, useAsk } from './asks'
 import { t } from './i18n'
 import { useMenuFocus } from './menuFocus'
-import { useModels } from './models'
+import { runOff, useModels } from './models'
 import { openFile } from './files'
 import { PackagesAsked } from './Packages'
 import { workAsk, workTool } from './Work'
@@ -21,25 +21,27 @@ import { workAsk, workTool } from './Work'
 const ICON = { ask: Hand, read: ShieldCheck, plan: ClipboardList, all: Zap } as const
 const WORD = { ask: 'modeAsk', read: 'modeRead', plan: 'modePlan', all: 'modeAll' } as const
 const HINT = { ask: 'modeAskHint', read: 'modeReadHint', plan: 'modePlanHint', all: 'modeAllHint' } as const
+/** A mode's words where programs can't run: none of running them, and why not */
+const hintNoRun = (x: Mode, off: string) => (x === 'all' ? `${t('modeAllHintNoRun')} ${off}` : x === 'read' ? t('modeReadHintNoRun') : t(HINT[x]))
 const FAR = { ask: 0, plan: 0, read: 1, all: 2 } as const
 /** Those there are to choose: "All by itself" once there's a tool that changes anything (else it would do what "Read by itself" does). Past the admin's furthest: shown, not to be chosen */
 export function useModes(): Choice<Mode>[] {
   const m = useModels()
   return (['ask', 'read', 'plan', ...(m.changes ? ['all'] : [])] as Mode[]).map((x) => {
-    const past = FAR[x] > FAR[m.most], I = ICON[x]
-    return { value: x, label: t(WORD[x]), icon: <I className="size-4" />, hint: t(past ? 'modePast' : HINT[x]), ...(past && { disabled: true }) }
+    const past = FAR[x] > FAR[m.most], I = ICON[x], off = runOff(m)
+    return { value: x, label: t(WORD[x]), icon: <I className="size-4" />, hint: past ? t('modePast') : off ? hintNoRun(x, off) : t(HINT[x]), ...(past && { disabled: true }) }
   })
 }
 const toolName = (tool: string) => (tool === 'web_search' ? t('toolSearch') : tool === 'read_page' ? t('toolRead') : tool === 'draw_picture' ? t('toolDraw') : tool === 'remember' ? t('toolRemember') : tool === 'forget' ? t('toolForget') : workTool(tool) ?? tool)
 
 export function ModePicker({ value, allowed, onChange, onTakeBack, unable, workspace }: { /** (no room for its own button) the chat's workspace, turned on and off here */ workspace?: { on: boolean; onChange: (on: boolean) => void }; value: Mode; /** tools allowed for the whole chat */ allowed: string[]; onChange: (to: Mode) => void; onTakeBack: (tool: string) => void; unable: boolean }) {
-  const back = useMenuFocus(), modes = useModes(), I = ICON[value], says = `${t('mode')}: ${t(WORD[value])}`
+  const back = useMenuFocus(), modes = useModes(), I = ICON[value]
   const options: Choice<string>[] = [...modes.map((x) => ({ ...x, group: t('mode'), ...(unable && { disabled: true, hint: t('modeUnable') }) })),
     ...allowed.map((x) => ({ value: `allowed ${x}`, label: t('takeBack', { tool: toolName(x) }), icon: <ShieldQuestion className="size-4" />, group: t('allowedHere') })),
     ...(workspace ? [{ value: 'workspace', label: t(workspace.on ? 'workTurnOff' : 'workTurnOn'), icon: <FolderCode className="size-4" />, group: t('workspace') }] : [])]
   return (
     <ChoiceMenu fit side="top" label={t('mode')} value={value as string} onChange={(to) => (to === 'workspace' ? workspace?.onChange(!workspace.on) : to.startsWith('allowed ') ? onTakeBack(to.slice(8)) : onChange(to as Mode))} options={options}>
-      <Button {...back} size="icon-sm" variant="ghost" id="mode" data-mode={unable ? 'unable' : value} aria-label={says} title={unable ? t('modeUnable') : `${says}. ${t(HINT[value])}`} className={cn('shrink-0 rounded-full', !unable && value !== 'read' && 'bg-selected text-primary', unable && 'opacity-50')}><I /></Button>
+      <Button {...back} size="icon-sm" variant="ghost" id="mode" data-mode={unable ? 'unable' : value} aria-label={t('permissions')} title={t('permissions')} className={cn('shrink-0 rounded-full', !unable && value !== 'read' && 'bg-selected text-primary', unable && 'opacity-50')}><I /></Button>
     </ChoiceMenu>
   )
 }
@@ -80,6 +82,7 @@ function Card({ chat, ref }: { chat: string; ref?: Ref<HTMLElement> }) {
           <p id={title} className="font-medium break-keep">{ask.tool === 'web_search' ? t('askSearch') : ask.tool === 'read_page' ? t(ask.what.includes('\n') ? 'askReadMany' : 'askRead') : ask.tool === 'draw_picture' ? t('askDraw') : ask.tool === 'remember' ? t('askRemember') : ask.tool === 'forget' ? t('askForget') : workAsk(ask.tool) ?? t('askTool', { tool: ask.tool })}</p>
           {/* (whole, however long: what's allowed is exactly this) */}
           <p data-ask-what="" tabIndex={0} dir="ltr" className={cn('bg-muted max-h-40 overflow-y-auto rounded-md px-2.5 py-1.5 [overflow-wrap:anywhere] whitespace-pre-wrap select-text', workAsk(ask.tool) && 'max-h-72 font-mono text-xs')}>{ask.what}</p>
+          {ask.also?.gpu && <p data-ask-gpu="" className="text-muted-foreground text-xs break-keep">{ask.also.gpus ? t('askGpus', { n: String(ask.also.gpus) }) : t('askGpu')}</p>}
           {ask.also?.packages && <PackagesAsked of={ask.also.packages} />}
           {!!ask.also?.files?.length && (
             <div data-ask-also="" className="text-xs"><p className="text-muted-foreground break-keep">{t('runUnseen')}</p>

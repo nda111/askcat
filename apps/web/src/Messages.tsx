@@ -1,6 +1,7 @@
 // A chat's messages: the person's (cornflower bubbles, edited in place: the bubble becomes the editor, and back) and the answers (Markdown
 // and maths, the reasoning folded, Copy and Info under it). Each is drawn again only as it changes itself; in a long chat, one far from
 // sight is its plain words till it's near (its Markdown and maths are most of what a long chat costs to open).
+import { PlanErrorCard, planErrorOf } from './ChatGPTPlan'
 import { useScroller } from '@corecat/ui/components/scroll-area'
 import { Button } from '@corecat/ui/components/button'
 import { Grows } from '@corecat/ui/components/grows'
@@ -134,7 +135,7 @@ function InfoCard({ turn }: { turn: Turn }) {
     return () => { removeEventListener('askcat:info', on); clearTimeout(timer.current) }
   }, [turn.id])
   const hover = { onPointerEnter: (e: React.PointerEvent) => { if (e.pointerType === 'mouse') soon(true, 150) }, onPointerLeave: () => { if (!pinned.current) soon(false, 150) } }
-  const rows = [[t('infoModel'), turn.model ? modelName(turn.model) : null], [t('infoWhen'), new Intl.DateTimeFormat(currentLang(), { dateStyle: 'long', timeStyle: 'short' }).format(turn.at)], [t('infoTook'), turn.took_ms ? tookOf(turn.took_ms) : null]]
+  const rows = [[t('infoModel'), turn.model ? modelName(turn.model) : null], [t('infoWhen'), new Intl.DateTimeFormat(currentLang(), { dateStyle: 'long', timeStyle: 'short' }).format(turn.at)], [t('infoTook'), turn.took_ms ? tookOf(turn.took_ms) : null], [t('infoBy'), turn.by ?? null]]
   return (
     <Popover.Root open={open} onOpenChange={(o) => { clearTimeout(timer.current); pinned.current = o; setOpen(o) }}>
       <Popover.Anchor asChild>
@@ -186,9 +187,11 @@ export const Answer = memo(function Answer({ turn, writing, fresh, late, onConti
         ? rich ? <Markdown text={turn.content} writing={writing} sources={turn.web?.sources} shows={shows} className="answer flex flex-col gap-3 leading-relaxed break-words select-text" /> : <div className="answer leading-relaxed break-words whitespace-pre-wrap" data-plain="">{wordsOf(turn.content)}</div>
         : writing && !picture && !turn.waiting && (!turn.thought || !!turn.web?.steps.length) && !turn.web?.steps.some((x) => x.state === 'on') && !turn.work?.steps.some((x) => x.state === 'on') && !turn.files?.length && !turn.doing?.length && <p className="text-muted-foreground animate-pulse" data-waiting={slow ? 'loading' : 'thinking'}>{slow ? t('loadingModel') : t('thinking')}</p>}
       {writing && turn.doing?.map((d) => <Drawing key={d.what} by={d.by} change={d.what === 'change'} />)}
+      {!!turn.missing?.length && <p className="text-muted-foreground text-[0.87em] break-keep" data-missing="">{t('importMissing', { names: turn.missing.join(', ') })}</p>}
       {turn.undrawn && <p className="text-destructive text-[0.9em] break-keep" role="alert" data-undrawn="">{turn.undrawn.startsWith('the server\'s GPU has no room') ? t('noRoomPicture') : t('undrawn', { why: turn.undrawn })}</p>}
       {!writing && turn.work && <WorkFiles work={turn.work} among={turn.files} />}
-      {turn.error && <p className="text-destructive text-[0.9em]" role="alert" data-error="">{/^\d+ answers of this account are waiting/.test(turn.error) ? t('tooManyWaiting') : turn.error.startsWith('the server\'s GPU has no room') ? t('noRoom') : t('failed', { why: turn.error })}</p>}
+      {turn.error && planErrorOf(turn.error) && <PlanErrorCard error={turn.error} />}
+      {turn.error && !planErrorOf(turn.error) && <p className="text-destructive text-[0.9em]" role="alert" data-error="">{/^\d+ answers of this account are waiting/.test(turn.error) ? t('tooManyWaiting') : turn.error.startsWith('the server\'s GPU has no room') ? t('noRoom') : t('failed', { why: turn.error })}</p>}
       {turn.stopped && !writing && <p className="text-muted-foreground text-[0.9em]" data-stopped={turn.interrupted ? 'interrupted' : ''}>{t(turn.interrupted ? 'interrupted' : 'stopped')}</p>}
       {!writing && turn.blank && (
         <div className="text-muted-foreground flex flex-col gap-1.5 text-[0.9em]" data-blank="">

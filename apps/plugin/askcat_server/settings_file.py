@@ -4,6 +4,7 @@ and the new file written whole and put in its place at once (no half-written fil
 
 What each key is, and whether it takes effect at once or once the server has started again, is in KEYS. Keys askcat doesn't know, or
 values that aren't right, are refused with a plain reason (nothing written)."""
+import json
 import os
 import re
 import shutil
@@ -45,6 +46,26 @@ def _at_once(v):
     return None if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 16 else 'how many answers a model writes at the same time, 1 to 16'
 
 
+def _gpu_most(v):
+    return None if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 16 else 'how many GPUs one program may ask for, 1 to 16'
+
+
+def _gpu_floor(v):
+    return None if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 1 << 20 else 'megabytes of GPU memory, such as 1024'
+
+
+def _gpu_wait(v):
+    return None if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 3600 else 'seconds, 0 to 3600'
+
+
+def _chatgpt_signin(v):
+    return None if v in ('off', 'admin', 'all') else '"off", "admin" (the server\'s admins only) or "all"'
+
+
+def _import_most(v):
+    return None if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 1 << 20 else 'megabytes, such as 2048'
+
+
 KEYS = {
     'ollama_url': (_url, False),        # (read afresh each time it's used: plugin.ollama_url)
     'image_url': (_url_or_none, False),  # (the server's own image server, sd-server; "": none. Read afresh: plugin.image_url)
@@ -52,6 +73,11 @@ KEYS = {
     'light_model': (_model_id, False),   # (a small model of the server's own for chats' names, follow-ups, milestones: "qwen3.5:0.8b"; "": none)
     'context': (_context, False),        # (how much the server's own models read at once, in tokens: plugin.context_of; 0: askcat picks)
     'at_once': (_at_once, False),        # (how many requests a model of the server's Ollama answers at the same time: as many as Ollama's own OLLAMA_NUM_PARALLEL)
+    'gpu_most': (_gpu_most, False),      # (how many GPUs one program may ask for at once: gpu.py; 1)
+    'gpu_floor': (_gpu_floor, False),    # (MB of the GPU's memory that must be free for a program to start on it, so that the models keep theirs: gpu.py; 1024)
+    'gpu_wait': (_gpu_wait, False),      # (seconds a program waits for another's to end on the GPU, before it's refused; 120)
+    'import_most': (_import_most, False),
+    'chatgpt_signin': (_chatgpt_signin, False),  # (who may sign in with ChatGPT to use their own plan: chatgpt.py; "admin" until OpenAI has answered about servers run for others)  # (MB: the largest export of another service's chats that's read: importer.py; 2048)
     'image_model_name': (_name, False),        # (what its model is called, when sd-server doesn't say: "FLUX.2 klein 4B")
 }
 HEADER = re.compile(r'^\s*\[\s*askcat\s*\]\s*(#.*)?$')
@@ -146,3 +172,16 @@ def write(data_dir, text: str) -> dict:
         raise
     changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
     return {'changed': changed, 'restart': any(KEYS[k][1] for k in changed if k in KEYS)}
+
+
+def set_key(data_dir, key: str, value) -> dict:
+    """One key of [askcat] set (its line changed, or one added), the rest of the table as it was; as `write`"""
+    text = read(data_dir)
+    line = f'{key} = {json.dumps(value)}'
+    lines, found = text.splitlines(), False
+    for i, x in enumerate(lines):
+        if re.match(rf'^\s*{re.escape(key)}\s*=', x):
+            lines[i], found = line, True
+    if not found:
+        lines.append(line)
+    return write(data_dir, '\n'.join(lines) + '\n')

@@ -11,6 +11,7 @@ import { useChats } from './chats'
 import { t } from './i18n'
 import { openUsage } from './ui'
 import { LOCAL_PICTURES, modelName } from './models'
+import { ManageUsage } from './ChatGPTPlan'
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 export const short = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n))
@@ -46,8 +47,9 @@ function Left({ l }: { l: Limits }) {
             <span className="font-medium">{p.name}</span>
             <span className="text-muted-foreground flex flex-wrap items-baseline justify-end gap-2 text-right">
               {p.rate && Object.keys(p.rate).length ? <span className="tabular-nums">{t('leftThisMinute')} {rate(p.rate)}</span> : null}
-              {!p.rate && <span>{t('leftNotTold')}</span>}
-              {p.dashboard && <a href={p.dashboard} target="_blank" rel="noopener noreferrer" className="text-primary fades-underline">{t('leftDashboard')}</a>}
+              {!p.rate && !p.plan && <span>{t('leftNotTold')}</span>}
+              {p.plan && <span>{t('leftPlan')}</span>}
+              {p.plan ? <ManageUsage /> : p.dashboard && <a href={p.dashboard} target="_blank" rel="noopener noreferrer" className="text-primary fades-underline">{t('leftDashboard')}</a>}
             </span>
           </li>
         ))}
@@ -80,7 +82,7 @@ export function UsageDialog({ open, onClose }: { open: boolean; onClose: () => v
                     <td className="px-2 py-1.5 tabular-nums">{r.day.slice(5)}</td>
                     <td className="max-w-56 truncate px-2 py-1.5">{`${r.source}/${r.model}` === LOCAL_PICTURES ? modelName(LOCAL_PICTURES) : <><span className="text-muted-foreground">{r.source}/</span>{r.model}</>}</td>
                     <td className={cell}>{r.requests}</td><td className={cell}>{short(r.prompt)}</td><td className={cell}>{short(r.completion)}</td>
-                    <td className={cell}>{r.local ? `${Math.round(r.seconds)} s` : ''}</td><td className={cell}>{r.cost ? `$${r.cost.toFixed(4)}` : ''}</td>
+                    <td className={cell}>{r.local ? `${Math.round(r.seconds)} s` : ''}</td><td className={cell}>{r.plan ? <span className="text-muted-foreground" data-plan-use="">{t('planUse')}</span> : r.cost ? `$${r.cost.toFixed(4)}` : ''}</td>
                   </tr>
                 ))}
               </tbody>
@@ -92,6 +94,7 @@ export function UsageDialog({ open, onClose }: { open: boolean; onClose: () => v
           </ScrollArea>
         )}
         <p className="text-muted-foreground text-[11px] break-keep">{t('usageNote')}</p>
+        {rows?.some((r) => r.plan) && <p className="flex flex-wrap items-center gap-x-2 rounded-lg border px-3 py-2 text-xs break-keep" id="plan-usage">{t('planUsageNote')} <ManageUsage /></p>}
         {left && <Left l={left} />}
         <DialogFooter><Button onClick={onClose}>{t('close')}</Button></DialogFooter>
       </DialogContent>

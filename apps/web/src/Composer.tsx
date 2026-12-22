@@ -10,7 +10,7 @@ import { ArrowUp, AudioLines, ChevronDown, Eye, FileText, ImageIcon, LibraryBig,
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import { toast } from 'sonner'
-import { isImageModel, madeFile, PRESETS, type Level, type Model, type Stop, type Mode, type WebMode } from './api'
+import { isImageModel, madeFile, PRESETS, type Level, type Model, type Source, type Stop, type Mode, type WebMode } from './api'
 import { boxHas, chatsNow, draw, holdFiles, send, takeBack, type Chat } from './chats'
 import { FileChip } from './FileChip'
 import { ModePicker } from './Permits'
@@ -22,8 +22,9 @@ import { WebPicker } from './WebSteps'
 import { focusLost, toBox, useMenuFocus } from './menuFocus'
 import { WorkSwitch } from './Work'
 import { LEVEL_WORD, LevelCover, Reasoning, type Grab } from './Reasoning'
-import { canTake, modelName, modelOf, parts, suited, unreachable, useModels, useOnline } from './models'
+import { canTake, isPlan, modelName, modelOf, parts, PLAN, suited, unreachable, useModels, useOnline } from './models'
 import { openSettings } from './ui'
+import { PlanLine } from './ChatGPTPlan'
 
 /** The row's width (px) that takes everything in it, the pill at its longest and a model's name cut short */
 const ROOMY = 584
@@ -49,12 +50,14 @@ function ModelPicker({ value, slim = false, onChange }: { /** a narrow row: its 
   const m = useModels(), on = useOnline(), back = useMenuFocus()
   const options: Choice<string>[] = m.models.map((x) => {
     const { source, name } = parts(x.id)
-    const server = m.sources.some((s) => s.name === source)
-    return { value: x.id, label: modelName(x.id), group: server ? t('serverModels') : t('myModels', { name: source }),
+    const server = m.sources.find((s) => s.name === source) as (Source & { group?: string[] }) | undefined
+    return { value: x.id, label: modelName(x.id), group: server ? (server.group ? t('serverGroupOf', { name: source }) : source === 'ollama' ? t('serverModels') : t('serverModelsOf', { name: source })) : source === PLAN ? t('planGroup') : t('myModels', { name: source }),
       marks: marksOf(x, on), ...(unreachable(x, on) && { disabled: true, hint: t('offlineHint') }) }
   })
   // (each provider with no key yet: picking it opens Settings to add one)
   const have = new Set(m.providers.map((p) => p.base))
+  // (the account's own ChatGPT plan, where the server offers it and it isn't signed in here)
+  if (m.plan?.allowed && !m.models.some((x) => isPlan(x.id))) options.push({ value: 'add:chatgpt', label: t('planGroup'), group: t('externalModels'), hint: 'Continue with ChatGPT' })
   for (const p of PRESETS) if (p.id !== 'other' && !have.has(p.base)) options.push({ value: `add:${p.id}`, label: p.label, group: t('externalModels'), hint: t('addKeyFor') })
   const now = m.models.some((x) => x.id === value) ? modelOf(m, value) : m.models.length ? modelOf(m, value) : undefined
   const label = now ? modelName(now.id) : m.loading ? t('modelsLoading') : m.models.length ? t('pickModel') : t('noModels')
@@ -254,6 +257,13 @@ export function Composer({ ref, chat, at, stop, model: usable, onModel, think, o
         </div>
         <AnimatePresence>{levels && <LevelCover think={think} grab={levels.grab} onThink={onThink} onClose={() => { if (!levels.grab) requestAnimationFrame(() => document.getElementById('think')?.focus()); setLevels(null) }} />}</AnimatePresence>
         </div>
+        <AnimatePresence initial={false}>
+          {isPlan(usable) && (
+            <motion.div key="plan" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="overflow-hidden">
+              <PlanLine />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </motion.div>
     </div>
   )

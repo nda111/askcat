@@ -22,7 +22,7 @@ import { useCompact } from './compact'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { setMost, type Mode,
-  adminView, cancelPull, deleteModel, pickModels, pulls as listPulls, restartServer, saveSettingsFile, searchLibrary, setAccess, setDefaultFor, setRpm, settingsFile, startPull, variantsOf,
+  adminView, cancelPull, deleteModel, pickModels, setPlanPolicy, type PlanPolicy, pulls as listPulls, restartServer, saveSettingsFile, searchLibrary, setAccess, setDefaultFor, setRpm, settingsFile, startPull, variantsOf,
   type AdminView, type Found, type Pull, type SettingsFile, type Variant,
 } from './api'
 import { hub } from './hub'
@@ -31,7 +31,9 @@ import { refreshModels } from './models'
 import { ModelSearch } from './ModelSearch'
 import { WebServer } from './WebServer'
 import { CodeServer } from './CodeServer'
+import { OtherServers } from './Servers'
 import { Section } from './Settings'
+import { ChatGPTLogo } from './ChatGPTPlan'
 import { cn } from 'cn'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
@@ -166,6 +168,7 @@ export function ServerDialog({ open, onClose }: { open: boolean; onClose: () => 
           </div>
         )}
       </Section>
+      <OtherServers sources={v.sources} onChange={() => void load()} />
       <Section id="image-server" icon={<ImageIcon />} title={t('imageServer')}>
         <div className="grid gap-2 rounded-lg border p-3" data-images={v.images.up ? 'up' : v.images.url ? 'down' : 'none'}>
           {v.images.url ? (
@@ -184,6 +187,17 @@ export function ServerDialog({ open, onClose }: { open: boolean; onClose: () => 
       {v.pulls.length > 0 && (
         <Section id="pulls" icon={<Download />} title={t('pulls')}>
           <ul className="flex flex-col divide-y rounded-lg border">{v.pulls.map((p) => <PullRow key={p.id} p={p} />)}</ul>
+        </Section>
+      )}
+      {v.chatgpt && (
+        <Section id="chatgpt-signin" icon={<ChatGPTLogo />} title={t('planAdminTitle')} text={t('planAdminText')}>
+          <div className="flex flex-wrap items-center gap-3">
+            {v.chatgpt.from_env ? <span className="text-sm" id="chatgpt-policy">{t(v.chatgpt.policy === 'off' ? 'planPolicyOff' : v.chatgpt.policy === 'all' ? 'planPolicyAll' : 'planPolicyAdmin')}</span>
+              : <Select label={t('planAdminTitle')} value={v.chatgpt.policy} className="h-8" onChange={(to) => void saved(setPlanPolicy(to as PlanPolicy))}
+                options={[{ value: 'off', label: t('planPolicyOff') }, { value: 'admin', label: t('planPolicyAdmin') }, { value: 'all', label: t('planPolicyAll') }]} />}
+            <span className="text-muted-foreground text-xs" id="chatgpt-signed-in">{t('planAdminCount', { n: String(v.chatgpt.signed_in) })}</span>
+          </div>
+          {v.chatgpt.from_env && <p className="text-muted-foreground text-xs">{t('planAdminEnv')}</p>}
         </Section>
       )}
       <Section id="accounts" icon={<Users />} title={t('accounts')}>

@@ -115,9 +115,12 @@ try:
     def allow(page, tool, say='once'):
         card = page.locator(f'[data-ask={tool}]'); card.wait_for(); what = card.locator('[data-ask-what]').inner_text(); b = card.locator(f'[data-say={say}]:not([disabled])'); b.wait_for(); return card, what, b
     def done(page): page.locator('#stop').wait_for(state='detached')
+    SAID = "(w) => [...document.querySelectorAll('[data-sonner-toast]')].some((e) => e.textContent.includes(w))"  # (what the workspace's button says once pressed)
 
     # ---------- the admin: no sandbox, why, and what mends it; then it works, and who may ----------
     A = browse()
+    A.locator('#work').wait_for(); check(A.locator('#work').get_attribute('title') == 'Workspace' and A.locator('#work').get_attribute('aria-label') == 'Workspace', "the workspace's button: its name alone, nothing of what's chosen")
+    A.click('#work'); wait(A, f"({SAID})('no sandbox')"); check('run code' not in A.locator('[data-sonner-toast]').last.inner_text(), "no sandbox: pressed, the switch says so, and not that it runs code"); A.click('#work'); wait(A, "document.querySelector('#work').getAttribute('aria-checked') === 'false'")
     A.click('#side-settings'); A.click('#open-server'); A.wait_for_selector('#server')
     S = A.locator('#code-server'); S.wait_for(); S.scroll_into_view_if_needed()
     check('AppArmor' in S.locator('#sandbox-state').inner_text() and S.locator('#sandbox-fix').inner_text().startswith('sudo apparmor_parser') and S.locator('#code-accounts').count() == 0, 'no sandbox: why, and the one command; nobody can be let run code')
@@ -128,13 +131,15 @@ try:
     row.locator('[role=checkbox]').first.click()
     S.locator('[data-code-account=boss] [role=checkbox][aria-checked=true]').first.wait_for(); check(next(a for a in boss.get('/api/askcat/admin').json()['accounts'])['run'] is True, 'and on as they do'); S.scroll_into_view_if_needed(); shot(A, 'code-works.png')
     A.keyboard.press('Escape'); A.locator('#server').wait_for(state='detached'); A.keyboard.press('Escape'); A.locator('[role=dialog]').wait_for(state='detached')
+    A.click('#work'); A.click('#work'); wait(A, f"({SAID})('and run code')"); check(A.locator('#work').get_attribute('aria-checked') == 'false' and A.locator('#work').get_attribute('title') == 'Workspace', 'allowed: pressed, it says it runs code; the button still says only its name')
 
     # ---------- an ordinary chat has none of it ----------
     ask(A, 'chart'); A.locator('[data-answer]').wait_for(); done(A); names = {t['function']['name'] for t in Model.last.get('tools') or []}; check({'web_search', 'read_page', 'show_chart'} <= names and not names & {'list_files', 'read_file', 'write_file', 'edit_file', 'delete_file', 'run', 'install_packages', 'rename_chat', 'set_summary', 'add_note'} and A.locator('[data-work]').count() == 0, 'an ordinary chat: no tools of a workspace')
     # ---------- on: the cards, the steps, the picture, the files ----------
     A.click('#new-chat'); wait(A, "!document.querySelector('[data-answer]')")
     sw = A.locator('#work'); check(sw.get_attribute('aria-checked') == 'false', 'the switch: off for a new chat'); sw.click(); check(sw.get_attribute('aria-checked') == 'true' and A.locator('#mode').count() == 1, 'on; and what it may do by itself is there to choose')
-    A.click('#mode'); A.get_by_text('All by itself').wait_for(); check(True, '"All by itself" can be chosen now'); A.keyboard.press('Escape')
+    check(A.locator('#mode').get_attribute('title') == 'Permissions' and A.locator('#mode').get_attribute('aria-label') == 'Permissions', "the permissions' button: its name alone, not the mode chosen")
+    A.click('#mode'); A.get_by_text('All by itself').wait_for(); check(A.locator('[role=menuitemradio][aria-checked=true]').inner_text() == {'ask': 'Ask each time', 'read': 'Read by itself', 'plan': 'Plan only', 'all': 'All by itself'}[A.locator('#mode').get_attribute('data-mode')], '"All by itself" can be chosen now; the one chosen is seen in the menu'); A.keyboard.press('Escape')
     A.click('#mode'); A.get_by_role('menuitemradio', name='Ask each time', exact=True).click()
     ask(A, 'draw a chart'); card, what, b = allow(A, 'write_file'); check(what.startswith('draw.py\n\nimport struct') and 'print("drawn")' in what and 'Write this file?' in card.inner_text(), 'the card: the file whole, before it is written'); shot(A, 'card-write.png'); b.click()
     card, what, b = allow(A, 'run'); check(what == 'echo starting; sleep 1.2; python draw.py' and 'Run this command?' in card.inner_text(), 'the card: exactly the command'); check('runs any command in this chat without asking, also files it changes later' in card.locator('[data-ask-chat-means]').inner_text() and card.locator('[data-ask-also]').count() == 0, 'and what "for this chat" would mean'); shot(A, 'card-run.png'); b.click()
@@ -170,11 +175,11 @@ try:
     check(top_() == 1, 'deleted for good: its workspace in the trash, at once'); A.locator('#trash').get_by_role('button', name='Close').last.click(); A.locator('#trash').wait_for(state='detached')
     # ---------- a temporary chat has none ----------
     A.click('#new-chat'); wait(A, "!document.querySelector('[data-answer]')"); check(A.locator('#work').get_attribute('aria-checked') == 'false', 'the next new chat: off again')
-    A.click('#temp-chat'); wait(A, "document.querySelector('#work')?.getAttribute('aria-disabled') === 'true'"); check(True, 'a temporary chat: it can not be turned on')
+    A.click('#temp-chat'); wait(A, "document.querySelector('#work')?.getAttribute('aria-disabled') === 'true'"); A.locator('#work').click(force=True); wait(A, f"({SAID})('A temporary chat has no workspace')"); check(A.locator('#work').get_attribute('aria-checked') == 'false' and A.locator('#work').get_attribute('title') == 'Workspace', 'a temporary chat: it can not be turned on; why, once pressed')
     # ---------- Korean, dark, a phone: nothing pushed out of the row ----------
     K = browse('ko-KR', 'dark', (360, 740), True); K.evaluate("document.querySelector('[data-chat]')?.click()")
     over = lambda pg: pg.evaluate("(() => { const r = document.querySelector('#composer-row'); return [...r.querySelectorAll('button')].some((b) => b.getBoundingClientRect().right > r.getBoundingClientRect().right + 1) })()")
-    check(K.locator('#work').count() == 0, 'a phone: the switch gives way to the word Reasoning, into the menu beside it'); K.click('#mode'); K.get_by_text('작업 공간 켜기').click(); check(not over(K), 'a phone: the row holds it'); K.click('#mode'); K.get_by_role('menuitemradio', name='읽기는 자동').click(); ask(K, 'draw a chart'); card, what, b = allow(K, 'run'); check('이 명령을 실행할까요?' in card.inner_text() and '묻지 않고 실행해요' in card.inner_text(), 'in Korean'); shot(K, 'phone-card.png'); b.click(); done(K); K.locator('[data-answer] [data-picture]').last.wait_for(); check(not over(K), 'and after'); shot(K, 'phone-done.png')
+    check(K.locator('#work').count() == 0, 'a phone: the switch gives way to the word Reasoning, into the menu beside it'); check(K.locator('#mode').get_attribute('title') == '권한' and K.locator('#mode').get_attribute('aria-label') == '권한', 'in Korean: 권한, its name alone'); K.click('#mode'); K.get_by_text('작업 공간 켜기').click(); check(not over(K), 'a phone: the row holds it'); K.click('#mode'); K.get_by_role('menuitemradio', name='읽기는 자동').click(); ask(K, 'draw a chart'); card, what, b = allow(K, 'run'); check('이 명령을 실행할까요?' in card.inner_text() and '묻지 않고 실행해요' in card.inner_text(), 'in Korean'); shot(K, 'phone-card.png'); b.click(); done(K); K.locator('[data-answer] [data-picture]').last.wait_for(); check(not over(K), 'and after'); shot(K, 'phone-done.png')
     check(K.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'nothing wider than the phone')
     # (the narrowest, with an answer on its way and something typed: the switch gives way first, into the menu beside it; nothing is pushed out)
     K.set_viewport_size({'width': 320, 'height': 700}); ask(K, 'draw a chart'); allow(K, 'run'); K.fill('#ask', '다음'); K.locator('#send').wait_for(); K.locator('#work').wait_for(state='detached'); wait(K, "!(() => { const r = document.querySelector('#composer-row').getBoundingClientRect(); return [...document.querySelectorAll('#composer-row button')].some((b) => b.getBoundingClientRect().right > r.right + 1) })()"); check(True, 'at 320: all of the row in sight'); shot(K, 'phone-320.png')

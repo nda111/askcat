@@ -226,6 +226,10 @@ row = lambda: next(a for a in c.get('/api/askcat/admin').json()['accounts'] if a
 cli = c.post('/api/askcat/tokens', json={'name': 'agent'}).json()['token']; ok("not an agent's to change", c.put(f'/api/askcat/admin/accounts/{uid}/code', json={'run': True}, headers={'Authorization': f'Bearer {cli}'}).status_code == 403)
 
 box = W.box(core); till('the sandbox tried', lambda: box.state.get('why') != 'looking')
+srv_ = lambda: (lambda j: (j['run'], j['run_why']))(c.get('/api/askcat/server').json())
+was_ = box.state; box.state = {'ok': False, 'why': 'container'}; code_(run=True); ok('why programs can\'t run, said to the page: in Docker, even when allowed', srv_() == (False, 'container'))
+box.state = {'ok': False, 'why': 'missing'}; ok('why: no sandbox', srv_() == (False, 'server')); code_(run=False)
+box.state = {'ok': True, 'why': ''}; ok('why: not allowed', srv_() == (False, 'account')); code_(run=True); ok('none', srv_() == (True, '')); code_(run=False); box.state = was_
 if box.state['ok']:
     ok('on', code_(run=True).json() == {'run': True, 'gpu': False} and c.get('/api/askcat/server').json()['run'] is True)
     # ---------- run ----------
@@ -235,6 +239,58 @@ if box.state['ok']:
     ok('run, and told', 'Exit code 0' in t[1] and "['main.py', 'mine.txt', 'out']" in t[1] and 'out/r.txt (1 B)' in t[1] and 'shut' in t[1], t)
     ok('the next has its files; a code; what it deleted', 'Exit code 4' in t[2] and '5' in t[2] and "person's own: mine.txt" in t[2] and {k: v for k, v in files('r1').items() if k != 'shut'} == {'mine.txt': b'mine', 'out/r.txt': b'5more\n'} and 'shut' in files('r1'), (t, files('r1')))
     ok('its steps', [(s['k'], s['state'], s.get('code')) for s in st['steps']] == [('write_file', 'done', None), ('run', 'done', 0), ('run', 'failed', 4)] and 'mine.txt' in st['steps'][1]['out'] and st['steps'][1]['files'] == ['out/r.txt'], st)
+    # ---------- the GPUs: no real one is touched (their memory is read by a fake; the driver's folder and the devices are made up, plain files) ----------
+    from askcat_server import gpu as G
+    import threading as _th, tempfile as _tf
+    run_tool = lambda: next(x for x in ASKED[-1]['tools'] if x['function']['name'] == 'run')['function']['parameters']['properties']
+    over(ask('r1', [])); ok('not allowed the GPU: told it has none, and no way to ask', 'Programs have no GPU' in ASKED[-1]['messages'][0]['content'] and 'gpu' not in run_tool(), run_tool())
+    gpu_was, readers_was, proc_was, dev_was = W.Work.gpu, G.READERS, G.PROC, G.DEV
+    fakes = Path(_tf.mkdtemp(prefix='askcat-gpus-')); (fakes / 'proc').mkdir(); (fakes / 'dev').mkdir()
+    for s_ in ('nvidiactl', 'nvidia-uvm'): (fakes / 'dev' / s_).write_text('')
+    for i, minor in enumerate((1, 0)):
+        (fakes / 'proc' / f'0000:0{i + 1}:00.0').mkdir(); (fakes / 'proc' / f'0000:0{i + 1}:00.0' / 'information').write_text(f'GPU UUID: \t GPU-fake-{i}\nBus Location: \t 0000:0{i + 1}:00.0\nDevice Minor: \t {minor}\n')
+        (fakes / 'dev' / f'nvidia{minor}').write_text('')
+    G.PROC, G.DEV = str(fakes / 'proc'), str(fakes / 'dev')
+    def as_(*free):  # (the GPUs there are, with so many MB free each)
+        G.READERS = [('fake', lambda: [G.Card(i, f'GPU-fake-{i}', f'0000:0{i + 1}:00.0', f'Fake {i}', f * G.MIB, 12288 * G.MIB) for i, f in enumerate(free)])]
+        G._seen.clear()
+    W.Work.gpu = lambda self: True; as_(500)
+    last = lambda: trash.chats_of(db, uid)['r1']['turns'][-1]['work']['steps'][-1]
+    try:
+        rid = ask('r1', [('run', {'command': 'echo ran-on-gpu', 'gpu': True})]); over(rid); st_ = last()
+        sys_ = ASKED[-1]['messages'][0]['content']
+        ok('allowed: told of it, its memory, and the way to ask', 'There is an NVIDIA GPU for your programs, for CUDA: Fake 0, 12 GB, about 0.5 GB free now.' in sys_ and '1024 MB' in sys_ and 'cuda:0' in sys_ and run_tool()['gpu']['type'] == 'boolean' and 'gpus' not in run_tool(), sys_)
+        ok('too little free: not run, and why, with how much', st_['state'] == 'failed' and st_['why'] == 'gpu' and st_['gpu_why'] == {'why': 'room', 'free': 500, 'floor': 1024, 'n': 1} and 'ran-on-gpu' not in told()[0] and 'at most 500 MB' in told()[0] and 'at least 1024 MB' in told()[0], (st_, told()))
+        G.READERS = []; G._seen.clear(); over(ask('r1', [('run', {'command': 'echo ran-on-gpu', 'gpu': True})])); ok("nothing reads it: not run, and said so", "can't read how much" in told()[0] and last()['gpu_why'] == {'why': 'unknown'}, told())
+        as_(300, 4000); over(ask('r1', [('run', {'command': 'echo "ran-on-gpu $CUDA_VISIBLE_DEVICES"', 'gpu': True})])); st_ = last()
+        ok('room on one of them: run there alone, and the step says which', 'ran-on-gpu GPU-fake-1' in told()[0] and st_['state'] == 'done' and st_.get('gpu') is True and st_.get('on') == [1] and 'wait' not in st_ and 'gpus' not in st_, (told(), st_))
+        ok('told of both, and that one program has one', 'There are 2 NVIDIA GPUs for your programs, for CUDA: GPU 0: Fake 0, 12 GB, about 0.3 GB free now; GPU 1: Fake 1, 12 GB, about 3.9 GB free now' in ASKED[-1]['messages'][0]['content'] and 'gpus' not in run_tool(), ASKED[-1]['messages'][0]['content'])
+        over(ask('r1', [('run', {'command': 'echo "plain [$CUDA_VISIBLE_DEVICES]"'})])); ok('without gpu: not gated, no GPU, as before', 'plain []' in told()[0] and not last().get('gpu'))
+        os.environ['ASKCAT_GPU_FLOOR'] = '5000'; over(ask('r1', [('run', {'command': 'echo ran-on-gpu', 'gpu': True})])); os.environ.pop('ASKCAT_GPU_FLOOR'); ok('the floor as the admin set it', 'at least 5000 MB' in told()[0], told())
+        # (one program on each GPU: the one with room held, a second waits, the wait shown; refused after the time set)
+        held = W.box(core).gpu_gate.take(G.Use(), _th.Event()); os.environ['ASKCAT_GPU_WAIT'] = '1'
+        ok('held: the GPU with room', held.cards[0].index == 1)
+        t0 = time.monotonic(); rid = ask('r1', [('run', {'command': 'echo ran-on-gpu', 'gpu': True})]); w_ = till('the wait shown', lambda: next((x for x in (run_of(rid)['work'] or {}).get('steps') or [] if x.get('wait')), None))
+        over(rid); st_ = last()
+        ok('busy: waited, then refused, and why', w_['wait'] == 1 and st_['gpu_why'] == {'why': 'busy', 'wait': 1} and 'wait' not in st_ and 'other programs have been using the GPUs' in told()[0] and time.monotonic() - t0 >= 1, (w_, st_, told()))
+        os.environ['ASKCAT_GPU_WAIT'] = '30'; rid = ask('r1', [('run', {'command': 'echo ran-on-gpu', 'gpu': True})]); till('waiting', lambda: any(x.get('wait') for x in (run_of(rid)['work'] or {}).get('steps') or []))
+        W.box(core).gpu_gate.give(held); over(rid); os.environ.pop('ASKCAT_GPU_WAIT'); ok('the other ends: it runs', 'ran-on-gpu' in told()[0] and 'wait' not in last(), told())
+        # (several GPUs for one program, where the admin allows it)
+        as_(3000, 4000); os.environ['ASKCAT_GPU_MOST'] = '4'
+        rid = ask('r1', [('run', {'command': 'echo "both $CUDA_VISIBLE_DEVICES"; ls /dev | grep -c "^nvidia[0-9]"', 'gpu': True, 'gpus': 2})]); over(rid); st_ = last(); sys_ = ASKED[-1]['messages'][0]['content']
+        ok('told how many it may ask for: no more than there are', 'up to 2 with gpus' in sys_ and 'cuda:0 to cuda:1' in sys_ and run_tool()['gpus']['type'] == 'integer' and '2 to 2' in run_tool()['gpus']['description'], (sys_, run_tool()))
+        ok('two asked: both, most free first, each device', 'both GPU-fake-1,GPU-fake-0\n2' in told()[0] and st_.get('gpus') == 2 and st_.get('on') == [1, 0], (told(), st_))
+        over(ask('r1', [('run', {'command': 'echo "many $CUDA_VISIBLE_DEVICES"', 'gpu': True, 'gpus': 9})])); ok('more asked than there are: as many as there are', 'many GPU-fake-1,GPU-fake-0' in told()[0] and last().get('gpus') == 2, (told(), last()))
+        over(ask('r1', [('run', {'command': 'echo "one $CUDA_VISIBLE_DEVICES"', 'gpu': True, 'gpus': 'x'})])); ok('a count that is no number: one', 'one GPU-fake-1' in told()[0] and 'gpus' not in last(), told())
+        rid = ask('r1', [('run', {'command': 'echo two', 'gpu': True, 'gpus': 2})], 'read'); ok('its card says how many GPUs', card(rid)['also']['gpu'] is True and card(rid)['also']['gpus'] == 2, card(rid)); says(rid, 'no'); over(rid)
+        os.environ.pop('ASKCAT_GPU_MOST')
+        rid = ask('r1', [('run', {'command': 'echo ran-on-gpu', 'gpu': True})], 'read'); ok('its card says the GPU', card(rid)['also']['gpu'] is True and 'gpus' not in card(rid)['also'], card(rid)); says(rid, 'no'); over(rid)
+        rid = ask('r1', [('run', {'command': 'echo plain'})], 'read'); ok('not on one without', not (card(rid).get('also') or {}).get('gpu'), card(rid)); says(rid, 'no'); over(rid)
+        over(ask('r1', [('run', {'command': 'echo "RuntimeError: Found no NVIDIA driver on your system"; exit 1'})])); ok('code for the GPU run without it: told to ask for it', 'run it again with gpu: true' in told()[0], told())
+        W.Work.gpu = gpu_was; over(ask('r1', [('run', {'command': 'echo ran', 'gpu': True})])); ok('asked for where it is not allowed: run without it', 'ran' in told()[0] and not last().get('gpu'), told())
+    finally:
+        W.Work.gpu, G.READERS, G.PROC, G.DEV = gpu_was, readers_was, proc_was, dev_was
+        G._seen.clear(); os.environ.pop('ASKCAT_GPU_MOST', None)
     rid = ask('r1', [('run', {'command': 'echo hi > a.txt'})], 'read'); ok('the very command', card(rid)['what'] == 'echo hi > a.txt' and card(rid)['kind'] == 'change' and 'a.txt' not in files('r1')); says(rid, 'once'); over(rid); ok('run once allowed', files('r1')['a.txt'] == b'hi\n')
     rid = ask('r1', [('run', {'command': 'cat a.txt'}), ('run', {'command': 'cat  a.txt'})], 'read'); says(rid, 'once'); ok('one word of it another: asked again', till('the next', lambda: (card(rid) or {}).get('what') == 'cat  a.txt')); says(rid, 'no'); over(rid)
     rid = ask('r1', [('run', {'command': 'cat a.txt'})], 'read'); card(rid); s = space('r1'); s.put('a.txt', b'swapped', s.files()['a.txt']); says(rid, 'once'); over(rid); ok('a file swapped between the word and the run', 'not run' in told()[0] and 'swapped' not in told()[0], told())

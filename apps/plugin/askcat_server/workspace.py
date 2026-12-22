@@ -23,7 +23,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import accounts, chatfile, made, sandbox, window
+from . import accounts, chatfile, gpu as GPU, made, sandbox, window
 from .tools import Tool
 from .web import APART
 
@@ -439,6 +439,14 @@ class Work:
         """Whether its chats may run programs, as it is now"""
         return of(self.db, self.uid)['run'] and bool(box(self.core).state.get('ok'))
 
+    def gpu(self) -> bool:
+        """Whether its programs may ask for the GPU: the admin let the account, and there is one"""
+        return self.code() and of(self.db, self.uid)['gpu'] and bool(sandbox.gpus())
+
+    def gpus_most(self) -> int:
+        """How many GPUs one of its programs may ask for: as the admin set it, and no more than there are"""
+        return max(1, min(GPU.most(self.core.config.data_dir), len(GPU.known()) or 1))
+
     # ---------- as the model is told ----------
     def told(self, asked: str = '') -> str:
         """Before the chat. `asked`: the person's newest words, for the language"""
@@ -454,6 +462,17 @@ class Work:
                        'A chart: of numbers in this chat or that you know, show_chart; of a formula, show_function; only when its numbers are in a file or have to be worked out, a program here with matplotlib that saves a PNG file (plt.savefig), and the person sees the picture. Never say that something ran, or what it printed, unless a tool told you so. '
                        + (f'Installed packages: {", ".join(packs[:60])}. ' if packs else 'No packages are installed yet. ')
                        + 'Any other that is not part of Python (numpy, pandas, matplotlib) must first be installed with install_packages; pip does not work.')
+            if self.gpu():
+                floor, cards, most = GPU.rules(self.core.config.data_dir)[0], GPU.known(), self.gpus_most()
+                size = lambda c: f"{c.name}, {c.total / 1024 ** 3:.0f} GB, about {c.free / 1024 ** 3:.1f} GB free now"
+                which = (', for CUDA: ' + (size(cards[0]) if len(cards) == 1 else '; '.join(f'GPU {c.index}: {size(c)}' for c in cards))) if cards else ' (CUDA)'
+                out.append((f'There are {len(cards)} NVIDIA GPUs for your programs{which}. ' if len(cards) > 1 else f'There is an NVIDIA GPU for your programs{which}. ')
+                           + 'Give run gpu: true for a program that uses it, and only then: it is given a GPU of its own, which it sees as cuda:0'
+                           + (f'. A program written to use several GPUs at once may ask for up to {most} with gpus (then they are cuda:0 to cuda:{most - 1}); any other uses one' if most > 1 else '')
+                           + '. One program uses a GPU at a time' + (f', and it starts only with at least {floor // GPU.MIB} MB free on each GPU it uses' if floor else '')
+                           + ': keep its memory small. A package for it, such as torch or cupy, is installed with install_packages first.')
+            else:
+                out.append('Programs have no GPU: write them for the processor, never for CUDA.')
         else:
             out.append('Programs cannot be run here: never say that you ran something.')
         out.append('Files now in the workspace (their names only: you have not seen what is in them. Read one with read_file before you say anything of it):\n' + rows if files else 'The workspace is empty now.')
@@ -556,7 +575,12 @@ class Work:
             tool('delete_file', 'Delete a file of the workspace.', {'path': path}, self._to_delete, self._delete, 'change', stays=stays),
         ]
         if self.code():
-            out += [tool('run', 'Run a command (bash) in the workspace, and see what it prints. A program opens the files itself, by their names: never paste their text into it.', {'command': text('The command, such as "python main.py"')}, self._to_run, self._run, 'change', also=lambda v, a: self.unseen()),
+            most = self.gpus_most() if self.gpu() else 1
+            on_gpu = {'gpu': {'type': 'boolean', 'description': 'true to run it with a GPU (CUDA), for a program that uses it; else leave it out'}} if self.gpu() else {}
+            if most > 1:
+                on_gpu['gpus'] = {'type': 'integer', 'description': f'with gpu: how many GPUs, 2 to {most}, only for a program written to use several at once; else leave it out (one)'}
+            out += [tool('run', 'Run a command (bash) in the workspace, and see what it prints. A program opens the files itself, by their names: never paste their text into it.', {'command': text('The command, such as "python main.py"'), **on_gpu}, self._to_run, self._run, 'change',
+                         also=lambda v, a: {**(self.unseen() or {}), 'gpu': True, **({'gpus': a['gpus']} if a.get('gpus', 1) > 1 else {})} if a.get('gpu') else self.unseen(), optional=('gpu', 'gpus')),
                     tool('install_packages', 'Install Python packages for the programs of this workspace.', {'packages': text('Their names, with spaces between, such as "numpy matplotlib"')}, self._to_install, self._install, 'change', also=lambda v, a: self._about(a), new=lambda v, a: tuple(self._new(a['packages'])))]
         out += [
             tool('rename_chat', 'Give this chat another title. Only when the person asks.', {'title': text('A short title')}, lambda a: self._line(a, 'title', 120), self._rename, 'change'),
@@ -696,12 +720,20 @@ class Work:
             raise No('The command has letters that can not be seen, or long blank stretches: write it plainly.')
         if len(c) > MOST_COMMAND:
             raise No('That command is too long: write it to a file with write_file, and run the file.')
-        return c, {'command': c, 'state': self.space.state()}
+        g = a.get('gpu') in (True, 'true') and self.gpu()
+        n = a.get('gpus')
+        n = max(1, min(self.gpus_most(), int(n) if isinstance(n, (int, float, str)) and not isinstance(n, bool) and str(n).strip().isdigit() else 1)) if g else 1
+        return c, {'command': c, 'state': self.space.state(), **({'gpu': True} if g else {}), **({'gpus': n} if n > 1 else {})}
 
     async def _run(self, a):
         if not self.code():
             raise No('Running programs has been turned off.')
-        s, limits, gpu = self.step('run', a['command'], **({'asked': True} if self.asked else {})), limits_of(self.db), of(self.db, self.uid)['gpu']
+        s, limits = self.step('run', a['command'], **({'asked': True} if self.asked else {}), **({'gpu': True} if a.get('gpu') else {}), **({'gpus': a['gpus']} if a.get('gpu') and a.get('gpus', 1) > 1 else {})), limits_of(self.db)
+        floor, wait = GPU.rules(self.core.config.data_dir)
+        def waiting(on):  # (another's program on the GPU: said on the step while it waits)
+            s.update(wait=int(wait)) if on else s.pop('wait', None)
+            self.changed()
+        gpu = GPU.Use(n=a.get('gpus') or 1, floor=floor, wait=wait, waiting=lambda on, loop=asyncio.get_running_loop(): loop.call_soon_threadsafe(waiting, on)) if a.get('gpu') and self.gpu() else False
         files = await self._off(self.space.files)
         if await self._off(self.space.state) != a['state']:
             raise No('The files of the workspace have changed since this was asked for: it was not run. Look at them again first.')
@@ -724,10 +756,13 @@ class Work:
         for p, info in new:
             self.show(info, p, a['command'])
         good = out.code == 0 and not out.why
-        why = {'time': f'It was ended: it took more than {limits.seconds} seconds.', 'memory': f'It ran out of memory ({size_word(limits.memory)}).', 'stopped': 'It was stopped.', 'failed': 'It could not be run.'}.get(out.why, '')
-        self.over(s, 'done' if good else 'failed', out=short(out.text, SHOWN), ms=out.ms, **({'code': out.code} if out.code is not None and not out.why else {}), **({'why': out.why} if out.why else {}), **({'files': [p for p, _ in new]} if new else {}), **({'back': way} if 0 < len(way) <= 50 else {}))
+        why = {'time': f'It was ended: it took more than {limits.seconds} seconds.', 'memory': f'It ran out of memory ({size_word(limits.memory)}).', 'stopped': 'It was stopped.', 'failed': 'It could not be run.', 'gpu': out.text}.get(out.why, '')
+        if out.why == 'gpu':
+            self.over(s, 'failed', why='gpu', gpu_why={k: v // GPU.MIB if k in ('free', 'floor') else v for k, v in out.gpu.items()})
+            return why
+        self.over(s, 'done' if good else 'failed', out=short(out.text, SHOWN), ms=out.ms, **({'code': out.code} if out.code is not None and not out.why else {}), **({'why': out.why} if out.why else {}), **({'files': [p for p, _ in new]} if new else {}), **({'back': way} if 0 < len(way) <= 50 else {}), **({'on': [c['index'] for c in out.on]} if out.on else {}))
         if not good:
-            notes += self._hint(a['command'], out.text)
+            notes += self._hint(a['command'], out.text, bool(a.get('gpu')))
         if over:
             notes.append('Not given to the program, being locked or too big: ' + ', '.join(over[:10]))
         said, cut = out.text.strip(), len(out.text.strip()) > TO_MODEL
@@ -735,7 +770,7 @@ class Work:
                                                                     *notes, '' if said else 'It printed nothing.') if x)
         return self.quoted(short(said, TO_MODEL), f'{told}\nWhat it printed' + (' (it is long: the middle is left out, where it says so in square brackets)' if cut or out.cut else '')) if said else told
 
-    def _hint(self, command: str, said: str) -> list[str]:
+    def _hint(self, command: str, said: str, gpu: bool = False) -> list[str]:
         """What to do about the two errors a small model makes most of"""
         if m := re.search(r"No module named '([A-Za-z_][\w.]*)'", said):
             top = m[1].split('.')[0]
@@ -743,6 +778,8 @@ class Work:
             if f'{top}.py' in self.space.files() or sandbox.own_module(sandbox.name_of(top)):
                 return []
             return [f'{top} is not installed: use install_packages with "{name}", then run this again.' if name else f'{top} is not installed: use install_packages with its package, if you are sure of its name, then run this again.']
+        if not gpu and re.search(r'no CUDA-capable device|CUDA driver|NVIDIA driver|cudaErrorNoDevice|CUDA_ERROR_NO_DEVICE|Torch not compiled with CUDA|nvidia-smi: command not found|NVIDIA-SMI has failed', said):
+            return ['It was given no GPU: run it again with gpu: true.' if self.gpu() else 'Programs have no GPU here: write it for the processor.']
         if 'SyntaxError' in said and re.match(r'\s*python[\d.]*\s+-c\b', command):
             return ['That does not fit on one line: write the program to a file with write_file, then run the file.']
         return []

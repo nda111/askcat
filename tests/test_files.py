@@ -410,7 +410,7 @@ check(reason(node) is None, 'read again: as before')
 # a corecat whose records askcat hasn't been gone through with: nothing is deleted
 import corecat
 was_v, was_reads = corecat.__version__, dict(made.READS)
-corecat.__version__ = '1.9.0'
+corecat.__version__ = '1.10.0'
 check(reason(node) == 'a corecat not known' and made.drop(core(), B, [node]) == [] and there(node), 'a later corecat: nothing is deleted')
 check(made.settle(core(), B)[0] is not None and uses(own_one), 'but where files are used is told')
 corecat.__version__ = was_v

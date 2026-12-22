@@ -1,13 +1,17 @@
 // What the account may ask here: its providers' models (where this browser has their key) and the server's own; and its providers
 import { useSyncExternalStore } from 'react'
 import { t } from './i18n'
-import { models as listModels, providers as listProviders, serverInfo, type Mode, type Model, type Provider, type Source, type Suits } from './api'
+import { models as listModels, plan as planNow, providers as listProviders, serverInfo, type Mode, type Model, type Plan, type Provider, type RunWhy, type Source, type Suits } from './api'
 
 type State = { loading: boolean; models: Model[]; providers: Provider[]; sources: Source[]; failed: string | null; serverDefault: string | null; /** the server searches the web */ web: boolean
   /** a new chat's mode, the furthest the admin lets the account go, and whether any tool changes anything */
-  mode: Mode; most: Mode; changes: boolean; suits: Suits }
+  mode: Mode; most: Mode; changes: boolean; suits: Suits
+  /** why programs can't run in a workspace ('': they can) */
+  runWhy: RunWhy
+  /** the account's own ChatGPT plan, as the server says (null: not said) */
+  plan: Plan | null }
 const NO_SUITS: Suits = { set: {}, now: { draw: null, see: null, hear: null } }
-let s: State = { loading: false, models: [], providers: [], sources: [], failed: null, serverDefault: null, web: false, mode: 'read', most: 'all', changes: false, suits: NO_SUITS }
+let s: State = { loading: false, models: [], providers: [], sources: [], failed: null, serverDefault: null, web: false, mode: 'read', most: 'all', changes: false, suits: NO_SUITS, runWhy: '', plan: null }
 const told = new Set<() => void>()
 const set = (patch: Partial<State>) => { s = { ...s, ...patch }; told.forEach((f) => f()) }
 export const modelsNow = () => s
@@ -18,13 +22,15 @@ export async function refreshModels() {
   const mine = ++asking
   set({ loading: true })
   try {
-    const [models, providers, server] = await Promise.all([listModels(), listProviders(), serverInfo()])
-    if (mine === asking) set({ loading: false, models, providers, sources: server.sources, serverDefault: server.default, web: !!server.web, mode: server.mode ?? 'read', most: server.most ?? 'all', changes: !!server.changes, suits: server.suits ?? NO_SUITS, failed: null })
+    const [models, providers, server, plan] = await Promise.all([listModels(), listProviders(), serverInfo(), planNow().catch(() => null)])
+    if (mine === asking) set({ loading: false, models, providers, plan, sources: server.sources, serverDefault: server.default, web: !!server.web, mode: server.mode ?? 'read', most: server.most ?? 'all', changes: !!server.changes, suits: server.suits ?? NO_SUITS, runWhy: server.run === false ? (server.run_why || 'server') : '', failed: null })
   } catch (e) {
     if (mine === asking) set({ loading: false, failed: (e as Error).message })
   }
 }
-export const clearModels = () => set({ loading: false, models: [], providers: [], sources: [], failed: null, serverDefault: null, web: false, mode: 'read', most: 'all', changes: false, suits: NO_SUITS })
+export const clearModels = () => set({ loading: false, models: [], providers: [], sources: [], failed: null, serverDefault: null, web: false, mode: 'read', most: 'all', changes: false, suits: NO_SUITS, runWhy: '', plan: null })
+/** Said where the workspace is offered or the furthest mode is chosen: why it won't run code here ('': it will) */
+export const runOff = (m: State) => (m.runWhy === 'container' ? t('runOffContainer') : m.runWhy === 'server' ? t('runOffServer') : m.runWhy === 'account' ? t('runOffAccount') : '')
 
 export const canTake = (m: Model | undefined, kinds: ('image' | 'audio')[]) => { const x = new Set(m?.input ?? ['text', ...(m?.vision ? ['image'] : [])]); return kinds.every((k) => x.has(k)) }
 /** What's attached to a prompt that its model can't take, and who answers instead: the one chosen for it here, or for such prompts (null: nobody; it goes without them). None: the model takes it all, or isn't known not to */
@@ -46,6 +52,11 @@ export function usableModel(m: State, wanted: (string | null | undefined)[]): st
   }
   return (m.models.find((x) => !x.image) ?? m.models[0])?.id ?? ''
 }
+/** The account's own ChatGPT plan's models' source */
+export const PLAN = 'chatgpt-plan'
+export const isPlan = (id: string | null | undefined) => !!id && id.startsWith(`${PLAN}/`)
+/** The plan as the server said it, changed here (after a sign-in, a pause lifted) */
+export const setPlan = (plan: Plan | null) => set({ plan })
 /** "ollama/qwen2.5:3b" → its provider's name and its own */
 export const parts = (id: string) => { const at = id.indexOf('/'); return { source: id.slice(0, at), name: id.slice(at + 1) } }
 export const isServers = (id: string) => s.sources.some((x) => x.name === parts(id).source)
@@ -65,5 +76,6 @@ export const modelOf = (m: State, id: string): Model | undefined => m.models.fin
 export const LOCAL_PICTURES = 'pictures/local'
 export function modelName(id: string): string {
   if (id === LOCAL_PICTURES) return s.models.find((m) => m.id === id)?.picture_model || t('localPictures')
+  if (isPlan(id)) return s.models.find((m) => m.id === id)?.name || parts(id).name
   return parts(id).name
 }

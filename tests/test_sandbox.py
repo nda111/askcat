@@ -364,8 +364,45 @@ t0 = time.time()
 with ThreadPoolExecutor(2) as pool:
     for g in [pool.submit(g) for g in (does, walls, network, files_, power, packages, server_ends)]: g.result()
 for g in (left_behind, limits_, kernels_word, outside, weaker, says_why): g()
+# the GPUs' gate, with their memory read by a fake, the driver's folder and the devices made up (plain files): nothing of the real GPU is touched
+from askcat_server import gpu as G
+readers_, proc_, dev_ = G.READERS, G.PROC, G.DEV
+fakes = Path(TMP.name) / 'gpus'; (fakes / 'proc').mkdir(parents=True); (fakes / 'dev').mkdir()
+G.PROC, G.DEV = str(fakes / 'proc'), str(fakes / 'dev')
+for s_ in ('nvidiactl', 'nvidia-uvm'): (fakes / 'dev' / s_).write_text('')
+for i, minor in enumerate((2, 0)):  # (GPU 0 is /dev/nvidia2, GPU 1 /dev/nvidia0: as NVML numbers them, not as their devices)
+    (fakes / 'proc' / f'0000:0{i + 1}:00.0').mkdir(); (fakes / 'proc' / f'0000:0{i + 1}:00.0' / 'information').write_text(f'GPU UUID: \t GPU-fake-{i}\nBus Location: \t 0000:0{i + 1}:00.0\nDevice Minor: \t {minor}\n')
+    (fakes / 'dev' / f'nvidia{minor}').write_text(f'gpu {i}')
+free_ = [300, 900]
+G.READERS = [('fake', lambda: [G.Card(i, f'GPU-fake-{i}', f'0000:0{i + 1}:00.0', f'Fake {i}', f * MB, 1000 * MB) for i, f in enumerate(free_)])]
+LOOK = 'ls /dev | grep nvidia | tr "\\n" " "; echo; echo "$CUDA_VISIBLE_DEVICES"; cat /dev/nvidia*[0-9]'
+o, _ = run(LOOK, gpu=G.Use(floor=200 * MB)); ok('its own GPU only: the most free, its device found by its bus, and CUDA told its UUID', o.code == 0 and sorted(o.text.split('\n')[0].split()) == ['nvidia-uvm', 'nvidia0', 'nvidiactl'] and o.text.split('\n')[1:3] == ['GPU-fake-1', 'gpu 1'] and o.on == [{'index': 1, 'name': 'Fake 1', 'free': 900 * MB, 'total': 1000 * MB}], (o.text, o.on))
+o, _ = run(LOOK, gpu=G.Use(n=2, floor=200 * MB)); ok('two asked: both', o.code == 0 and sorted(o.text.split('\n')[0].split()) == ['nvidia-uvm', 'nvidia0', 'nvidia2', 'nvidiactl'] and o.text.split('\n')[1] == 'GPU-fake-1,GPU-fake-0', o.text)
+o, _ = run('ls /dev | grep -c nvidia; echo "[$CUDA_VISIBLE_DEVICES]"'); ok('none without asking', o.text.split() == ['0', '[]'], o.text)
+o, _ = run('echo ran', gpu=G.Use(floor=1000 * MB)); ok('too little free: not run', o.why == 'gpu' and o.gpu == {'why': 'room', 'free': 900 * MB, 'floor': 1000 * MB, 'n': 1} and 'ran' not in o.text and o.files is None, o)
+o, _ = run('echo ran', gpu=G.Use(n=3, floor=0)); ok('more than there are: not run', o.why == 'gpu' and o.gpu == {'why': 'few', 'n': 3, 'have': 2}, o)
+G.READERS = []; o, _ = run('echo ran', gpu=G.Use(floor=1)); ok('not known: not run', o.why == 'gpu' and o.gpu == {'why': 'unknown'}, o)
+o, _ = run(LOOK, gpu=G.Use(floor=0)); ok('a floor of 0 and nothing reads them: run, given all, as before', o.code == 0 and sorted(o.text.split('\n')[0].split()) == ['nvidia-uvm', 'nvidia0', 'nvidia2', 'nvidiactl'] and o.text.split('\n')[1] == '', o.text)
+G.READERS = [('fake', lambda: [G.Card(i, f'GPU-fake-{i}', f'0000:0{i + 1}:00.0', f'Fake {i}', f * MB, 1000 * MB) for i, f in enumerate(free_)])]
+o, _ = run('echo ran', gpu=G.Use(floor=200 * MB)); ok('room: run', o.code == 0 and o.text.strip() == 'ran', o)
+SPAN = 'date +%s.%N; echo "$CUDA_VISIBLE_DEVICES"; sleep 1; date +%s.%N'
+span = lambda o: (float(o.text.split()[0]), o.text.split()[1], float(o.text.split()[2]))
+with ThreadPoolExecutor(2) as pool:  # (two GPUs: two programs at once, each on its own)
+    one = pool.submit(run, SPAN, gpu=G.Use(floor=200 * MB)); time.sleep(0.3); two = pool.submit(run, SPAN, gpu=G.Use(floor=200 * MB))
+    a_, b_ = span(one.result()[0]), span(two.result()[0])
+ok('two programs at once on two GPUs', b_[0] < a_[2] and {a_[1], b_[1]} == {'GPU-fake-0', 'GPU-fake-1'}, (a_, b_))
+seen_ = []
+with ThreadPoolExecutor(2) as pool:  # (room on one only: the second waits for the first)
+    one = pool.submit(run, SPAN, gpu=G.Use(floor=500 * MB)); time.sleep(0.3); two = pool.submit(run, SPAN, gpu=G.Use(floor=500 * MB, waiting=seen_.append))
+    a_, b_ = span(one.result()[0]), span(two.result()[0])
+ok('one at a time on the same GPU', b_[0] >= a_[2] and a_[1] == b_[1] == 'GPU-fake-1' and seen_ == [True, False], (a_, b_, seen_))
+with ThreadPoolExecutor(2) as pool:  # (not so without it)
+    one = pool.submit(run, SPAN, gpu=G.Use(floor=500 * MB)); time.sleep(0.3); two = pool.submit(run, 'date +%s.%N')
+    a_, b_ = span(one.result()[0]), float(two.result()[0].text.split()[0])
+ok('beside one on the GPU, one without it runs', b_ < a_[2], (a_, b_))
+G.READERS, G.PROC, G.DEV = readers_, proc_, dev_
 if state['gpu']:
     o, _ = run('ls /dev/nvidia0'); ok('no GPU unless it is said', 'No such file' in o.text, o.text)
-    o, _ = run('nvidia-smi -L | cut -c1-7', limits=replace(L, memory=1024 * MB), gpu=True); ok('a GPU if it is', 'GPU 0: ' in o.text, o.text)
+    o, _ = run('nvidia-smi -L | cut -c1-7', limits=replace(L, memory=1024 * MB), gpu=G.Use(floor=0)); ok('a GPU if it is', 'GPU 0: ' in o.text, o.text)
 ok('no file left of the runs', not list((DATA / 'askcat-code' / 'spool').iterdir()))
 print(f'test_sandbox: {N[0]} checks passed in {time.time() - t0:.0f} s')

@@ -10,6 +10,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markd
 import rehypeKatex from 'rehype-katex'
 import { reads } from './md'
 import { Figure } from './Figure'
+import type { Kind } from './figure/doc'
 import { FileChip } from './FileChip'
 import type { Attached } from './files'
 import { idIn, upToShown } from './shows'
@@ -19,7 +20,7 @@ import { t } from './i18n'
 const textOf = (n: ReactNode): string => (typeof n === 'string' ? n : Array.isArray(n) ? n.map(textOf).join('') : isValidElement<{ children?: ReactNode }>(n) ? textOf(n.props.children) : '')
 
 /** A block of code, with Copy at its top right (one line: in its middle) */
-function Code({ children, draws }: { children?: ReactNode; /** it can be drawn, if the person wants: nobody's tool put it here */ draws?: 'vega-lite' | 'svg' }) {
+function Code({ children, draws }: { children?: ReactNode; /** it can be drawn, if the person wants: nobody's tool put it here */ draws?: Kind }) {
   const [drawn, setDrawn] = useState(false)
   const text = textOf(children).replace(/\n$/, ''), one = !text.includes('\n'), [copied, setCopied] = useState(false)
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1500); return () => clearTimeout(timer) }, [copied])
@@ -40,7 +41,7 @@ export type Shows = { files: Attached[]; figures: string[]; model?: string; writ
 const Shown = createContext<Shows>({ files: [], figures: [] })
 /** A block of code: a figure, if a tool of this very answer made it; else code */
 function Block({ lang, meta, children }: { lang: string; meta?: string | null; children?: ReactNode }) {
-  const { figures, writing, onFailed } = useContext(Shown), id = idIn(meta), kind = lang === 'vega-lite' || lang === 'svg' ? lang : null, text = textOf(children).replace(/\n$/, '')
+  const { figures, writing, onFailed } = useContext(Shown), id = idIn(meta), kind = lang === 'vega-lite' || lang === 'svg' || lang === 'plotly-3d' ? lang : null, text = textOf(children).replace(/\n$/, '')
   if (kind && id && figures.includes(id)) return <Figure kind={kind} code={text} id={id} onFailed={onFailed && ((why) => onFailed(id, why))} />
   return <Code draws={kind && !writing ? kind : undefined}>{children}</Code>
 }

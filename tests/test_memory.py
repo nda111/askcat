@@ -386,7 +386,7 @@ left_ = lambda: sorted(r['id'] for r in db.q("select id from askcat_memories whe
 with db.all_or_nothing(): went_ = memory.tidy_wishes(db.conn)
 check(went_ == 3 and left_() == ['t4', 't5', 't6', 't7', 't8', 't9'], f'gone: what its question shows was for one answer. Left: what the person kept, wishes for good, facts, and those whose question is gone or tells nothing ({went_}, {left_()})')
 with db.all_or_nothing(): check(memory.tidy_wishes(db.conn) == 0 and len(left_()) == 6, 'a second time: nothing')
-check(list(plugin.app.steps[-4:]) == [memory.tidy_wishes, plugin.workspace.SCHEMA, plugin.chatfile.SCHEMA, memory.IN_TEMP] and db.one("select steps from app_schema where app = 'askcat'")['steps'] == len(plugin.app.steps), 'once, as a step of the database')
+check(list(plugin.app.steps[-8:]) == [memory.tidy_wishes, plugin.workspace.SCHEMA, plugin.chatfile.SCHEMA, memory.IN_TEMP, plugin.importer.SCHEMA, plugin.chatgpt.SCHEMA, plugin.groups.SCHEMA, memory.CAME] and db.one("select steps from app_schema where app = 'askcat'")['steps'] == len(plugin.app.steps), 'once, as a step of the database')
 wipe()
 
 # ---------- a page, a file, the model's own words: never ----------

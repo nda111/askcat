@@ -7,6 +7,7 @@ import type { Change } from './picture'
 import { openText, sealText, type Sealed } from '@corecat/client/vault'
 import { askVault } from '@corecat/ui/components/vault-dialog'
 import { hub } from './hub'
+import { t } from './i18n'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -98,10 +99,14 @@ export type Model = { id: string; name: string; owned_by: string; image?: boolea
   /** its provider couldn't be reached (the server says so) */
   offline?: boolean
   /** it takes no tools: it can't look things up */
-  no_tools?: boolean }
+  no_tools?: boolean
+  /** the account's own ChatGPT plan answers with it (chatgpt-plan/…) */
+  plan?: boolean }
 export const models = () => api<{ data: Model[] }>('GET', '/v1/models').then((r) => r.data)
 export type Source = { name: string; up: boolean; models: { id: string; name: string }[] }
-export const serverInfo = () => api<{ sources: Source[]; default: string | null; web?: boolean; mode?: Mode; most?: Mode; changes?: boolean; suits?: Suits }>('GET', '/server')
+/** Why the account's programs can't run: in Docker, no sandbox on the server, not allowed for the account; '': they can */
+export type RunWhy = '' | 'container' | 'server' | 'account'
+export const serverInfo = () => api<{ sources: Source[]; default: string | null; web?: boolean; mode?: Mode; most?: Mode; changes?: boolean; suits?: Suits; run?: boolean; run_why?: RunWhy }>('GET', '/server')
 /** Which model a kind of prompt goes to, the chat's own staying chosen (askcat_server/suits.py): what the person set, and what each is as it stands (null: none) */
 export type Suit = 'draw' | 'see' | 'hear'
 export type Suits = { set: Partial<Record<Suit, string>>; now: Record<Suit, string | null> }
@@ -118,7 +123,10 @@ export type AdminView = {
   pulls: Pull[]
   sources: { id: number; name: string; base: string; up: boolean; models: { id: string; name: string }[]; picked: string[] | null; config: boolean }[]
   accounts: { id: number; username: string; name: string; off: boolean; rpm: number | null; most: Mode; run?: boolean; gpu?: boolean }[]
+  /** who may sign in with ChatGPT (config.toml's [askcat] chatgpt_signin; set by the environment: not changed here), and how many have */
+  chatgpt?: { policy: PlanPolicy; from_env: boolean; signed_in: number }
 }
+export const setPlanPolicy = (to: PlanPolicy) => api('PATCH', '/admin', { chatgpt_signin: to })
 export const adminView = () => api<AdminView>('GET', '/admin')
 export const setRpm = (rpm: number) => api('PATCH', '/admin', { rpm })
 export const setDefaultFor = (model: string | null) => api('PATCH', '/admin', { default_model: model })
@@ -172,11 +180,17 @@ export type WebMode = 'auto' | 'always' | 'off'
  *  `unable`: the model takes no tools, so it couldn't */
 export type WebStep = { state: 'on' | 'done' | 'failed'; why?: string } & ({ k: 'search'; q: string; n?: number; few?: boolean } | { k: 'read'; url: string; title: string })
 /** What an answer did in the chat's workspace, a step at a time (`out`: what a program said, its end), and the files it made there */
-export type WorkStep = { k: string; what: string; state: 'on' | 'done' | 'failed'; out?: string; code?: number; why?: string; ms?: number; files?: string[]; /** it can be taken back (what it did to which files: the server's to read); it was */ back?: { node: string; name: string }[]; undone?: boolean }
+export type WorkStep = { k: string; what: string; state: 'on' | 'done' | 'failed'; out?: string; code?: number; why?: string; ms?: number; files?: string[]; /** it can be taken back (what it did to which files: the server's to read); it was */ back?: { node: string; name: string }[]; undone?: boolean
+  /** run with the GPU; waiting for it (the most seconds it waits); why it wasn't run on it */
+  gpu?: boolean; wait?: number; gpu_why?: { why: 'busy'; wait: number } | { why: 'room'; free: number; floor: number; n?: number } | { why: 'few'; n: number; have: number } | { why: 'unknown' }
+  /** how many GPUs it asked for (more than one), and which it ran on, by their numbers */
+  gpus?: number; on?: number[] }
 /** What a step of an answer did to the workspace's files, undone where nobody has changed them since. `stay`: the names of those left as they are */
 export const undoWork = (chat: string, turn: string, step: number) => api<{ done: number; stay: string[] }>('POST', '/work/undo', { chat, turn, step })
 export type WorkLook = { steps: WorkStep[]; files: { node: string; name: string; type: string; size: number }[] }
-export type CodeView = { sandbox: { ok: boolean; why?: string; say?: string; fix?: string; limits?: 'all' | 'each'; uv?: boolean; gpu?: boolean }; limits: { memory: number; cpus: number; seconds: number; files: number } }
+export type CodeView = { sandbox: { ok: boolean; why?: string; say?: string; fix?: string; limits?: 'all' | 'each'; uv?: boolean; gpu?: boolean }; limits: { memory: number; cpus: number; seconds: number; files: number }
+  /** a GPU there: its memory now (null: can't be read), and the rules for programs on it (MB free to start, seconds of waiting) */
+  gpu?: { memory: { free: number; total: number; how: string; cards?: { index: number; name: string; free: number; total: number }[] } | null; floor: number; wait: number; /** how many GPUs one program may ask for */ most?: number } }
 export const codeView = () => api<CodeView>('GET', '/admin/code')
 export const codeLook = () => api<CodeView>('POST', '/admin/code/look', {})
 export const setCodeLimits = (limits: Partial<CodeView['limits']>) => api<CodeView>('PATCH', '/admin/code', { limits })
@@ -185,7 +199,7 @@ export type WebLook = { steps: WebStep[]; sources: { n: number; title: string; u
 /** How far the model may act by itself: asks before each thing; reads by itself, asks before a change; plans, and changes nothing; all by itself, but for what can't be undone (perm.py) */
 export type Mode = 'ask' | 'read' | 'plan' | 'all'
 /** What it would do, asked about: `what`, exactly and whole. `lasting`: it can't be undone */
-export type AskCard = { id: string; tool: string; kind: 'read' | 'change' | 'lasting'; what: string; at: number; /** files written without asking since a run was last allowed, which this one may run */ also?: { files?: { node: string; name: string }[]; more?: number; /** what it would install */ packages?: AskedPackages } }
+export type AskCard = { id: string; tool: string; kind: 'read' | 'change' | 'lasting'; what: string; at: number; /** files written without asking since a run was last allowed, which this one may run */ also?: { files?: { node: string; name: string }[]; more?: number; /** what it would install */ packages?: AskedPackages; /** the command would run with the GPU; with so many */ gpu?: boolean; gpus?: number } }
 /** Packages asked about: new to the person, allowed before, and what comes with them (`with` missing: it couldn't be looked up). `like`: the well-known one this name is a letter off */
 export type AskedPackages = { new: { name: string; version?: string; like?: string }[]; known: { name: string; version?: string }[]; with?: string[] }
 export const listPackages = () => api<{ packages: { name: string; at: number }[] }>('GET', '/packages')
@@ -201,7 +215,7 @@ export type Doing = { what: 'draw' | 'change'; by?: string }
 /** Answered by another model than the chat's (`of`), which can't see pictures, or hear */
 export type Instead = { kind: 'see' | 'hear'; of: string }
 type Made = { files?: import('./files').Attached[]; figures?: string[]; doing?: Doing[]; /** a picture that couldn't be drawn for it, and why */ undrawn?: string }
-type Ended = Made & { ask?: AskCard | null; said?: Said[]; plan?: boolean; web?: WebLook | null; work?: WorkLook | null; unread?: number; clipped?: boolean; kept?: boolean; /** no answer came of it, though it was asked for twice (words said on the way to it there may be) */ blank?: boolean }
+type Ended = Made & { ask?: AskCard | null; said?: Said[]; plan?: boolean; web?: WebLook | null; work?: WorkLook | null; unread?: number; clipped?: boolean; kept?: boolean; /** no answer came of it, though it was asked for twice (words said on the way to it there may be) */ blank?: boolean; /** of a group: which of its servers answered */ by?: string }
 export type RunState = Ended & { waiting?: Ahead | null; /** the server doesn't know of it (it has started again since): it won't come */ lost?: boolean; text: string; thought: string; thoughtMs: number | null; tookMs?: number; done: boolean; error: string | null; finish: string | null }
 type Told = Ended & { waiting?: Ahead | null; run: string; at?: number; text?: string; tat?: number; thought?: string; done?: boolean; error?: { message: string } | null; finish?: string | null; length?: number; tlength?: number; thought_ms?: number | null; took_ms?: number | null }
 type Asked = Ended & { waiting?: Ahead | null; took_ms?: number | null; at: number; text: string; tat: number; thought: string; thought_ms: number | null; done: boolean; error: { message: string } | null; finish: string | null; length: number; tlength: number }
@@ -267,7 +281,7 @@ export function ask(model: string, messages: Msg[], on: (s: RunState) => void, k
       s.finish = d.finish ?? null
       s.thoughtMs = d.thought_ms ?? null
       if (d.took_ms) s.tookMs = d.took_ms
-      Object.assign(s, { unread: d.unread, clipped: d.clipped, kept: d.kept, web: d.web ?? s.web, work: d.work ?? s.work, said: d.said, plan: d.plan, blank: d.blank })
+      Object.assign(s, { unread: d.unread, clipped: d.clipped, kept: d.kept, web: d.web ?? s.web, work: d.work ?? s.work, said: d.said, plan: d.plan, blank: d.blank, by: d.by })
       length = d.length ?? s.text.length
       tlength = d.tlength ?? s.thought.length
       if (all()) end()
@@ -285,7 +299,7 @@ export function ask(model: string, messages: Msg[], on: (s: RunState) => void, k
       makes(r)
       takeThought(r.tat, r.thought)
       take(r.at, r.text)
-      if (r.done) { s.error = r.error?.message ?? null; s.finish = r.finish; s.thoughtMs = r.thought_ms; if (r.took_ms) s.tookMs = r.took_ms; Object.assign(s, { unread: r.unread, clipped: r.clipped, kept: r.kept, web: r.web ?? s.web, work: r.work ?? s.work, said: r.said, plan: r.plan, blank: r.blank }); end(); return }
+      if (r.done) { s.error = r.error?.message ?? null; s.finish = r.finish; s.thoughtMs = r.thought_ms; if (r.took_ms) s.tookMs = r.took_ms; Object.assign(s, { unread: r.unread, clipped: r.clipped, kept: r.kept, web: r.web ?? s.web, work: r.work ?? s.work, said: r.said, plan: r.plan, blank: r.blank, by: r.by }); end(); return }
     } catch (e) {
       if (s.done) return
       if (e instanceof ApiError && e.status === 404) { s.lost = true; end(); return }
@@ -324,6 +338,41 @@ export const tempFiles = (what: 'hold' | 'release', nodes: string[], chat?: stri
 /** The temporary chat this page had is over: its files are held by it no more, and go */
 export const endFiles = (page: string, nodes: string[]) => api('POST', '/temp/end', { page, nodes })
 /** A file askcat has just made of one from this computer (the server's note of it: made.py); of one that was there before, nothing is said */
+/** An import of chats exported from another service (importer.py): how far, what came of it */
+export type ImportJob = { state: 'reading' | 'done' | 'failed' | 'stopped' | 'known'; service: 'chatgpt' | 'claude' | 'askcat' | null; size: number; read: number; added: number; updated: number; skipped: number; failed: number; files: number; missing: number
+  why: { title: string; why: string }[]; error: string | null; code: string | null; at: number
+  /** the new group what it brought is in (none: it brought nothing new), and its name */
+  group: string | null; title: string | null
+  /** how many were in already (skipped); whether the export is still kept, for them to be brought again; this is that */
+  known: number; kept: boolean; again: boolean
+  /** memories it brought, and those it didn't (a secret, one there already, no room) */
+  memories: number; memories_left: number
+  /** an askcat export in already: when, and in which group */
+  export: { at: number; group: string; title: string; made?: number } | null }
+/** The group's name, in the person's words: {name} the service, {day} today */
+const importLabel = () => ({ label: t('importGroupName'), day: today() })
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+export const startImport = (node: string, own: boolean, memories = true) => api<ImportJob>('POST', '/import', { node, own, memories, ...importLabel() })
+export const importNow = () => api<{ job: ImportJob | null }>('GET', '/import')
+export const stopImport = () => api<{ stopped: boolean }>('DELETE', '/import')
+/** What was in already, brought again as copies in another group */
+export const importAgain = () => api<ImportJob>('POST', '/import/again', importLabel())
+/** Not again: the export kept for that is let go of */
+export const importDismiss = () => api<{ dismissed: boolean }>('DELETE', '/import/kept')
+
+/** All the chats as one zip askcat reads back (exporter.py): made on the server, put in My files */
+export type ExportJob = { state: 'writing' | 'saving' | 'done' | 'failed' | 'stopped'; chats: number; done: number; files: number; bytes: number; memories: number | null; missing: number; node: string | null; name: string | null; error: string | null; at: number }
+export const startExport = (memories: boolean) => api<ExportJob>('POST', '/export', { memories, name: `askcat-${today()}.zip` })
+export const exportNow = () => api<{ job: ExportJob | null }>('GET', '/export')
+export const stopExport = () => api<{ stopped: boolean }>('DELETE', '/export')
+/** One chat to read: Markdown, or a zip of it with its files (its pictures shown in it), named after its title */
+export async function chatExport(id: string, title: string): Promise<{ blob: Blob; name: string }> {
+  const r = await hub.download(`/api/askcat/export/chat/${encodeURIComponent(id)}`)
+  if (r.status >= 300 || !(r.body instanceof Blob)) throw new ApiError(r.status, detail(r.body, r.status))
+  const zip = r.body.type.includes('zip') || (await r.body.slice(0, 2).text()) === 'PK'
+  const stem = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/^[\s.]+|[\s.]+$/g, '').slice(0, 80).trim() || 'Chat'
+  return { blob: zip ? r.body.slice(0, r.body.size, 'application/zip') : r.body.slice(0, r.body.size, 'text/markdown'), name: `${stem}${zip ? '.zip' : '.md'}` }
+}
 export const madeFile = (node: string, temp: boolean) => api('POST', '/files/made', { node, ...(temp && { temp }) }).catch(() => {})
 /** Chats deleted for good: askcat's own files among these go too, the server says which are (made.py); with none as well: each chat's own file, and its workspace, go by this (chatfile.py) */
 export const dropFiles = (nodes: string[]) => quiet(api('POST', '/files/drop', { nodes }))
@@ -345,7 +394,7 @@ export const siteIcon = (host: string) => api<{ icon: string }>('GET', `/web/ico
 export type Profile = { name?: string; job?: string; about?: string; assistant?: string; style?: string }
 export const getProfile = () => api<{ profile: Profile }>('GET', '/profile').then((r) => r.profile)
 export const putProfile = (profile: Profile) => api<{ profile: Profile }>('PUT', '/profile', { profile }).then((r) => r.profile)
-export type UsageRow = { day: string; source: string; model: string; requests: number; prompt: number; completion: number; seconds: number; cost: number; local: boolean }
+export type UsageRow = { day: string; source: string; model: string; requests: number; prompt: number; completion: number; seconds: number; cost: number; local: boolean; /** the ChatGPT plan's: plan use, no cost */ plan?: boolean }
 export const usage = (days = 30) => api<{ rows: UsageRow[] }>('GET', `/usage?days=${days}`).then((r) => r.rows)
 
 /** A picture made by an image model, kept in askcat's space: a run (it takes a while: the hub gives up on a request after 30 s), its
@@ -371,6 +420,40 @@ export function makeImage(model: string, prompt: string, after?: Promise<void>, 
 
 export type Limits = {
   server: { rpm: number; left: number | null }
-  providers: { name: string; dashboard: string | null; rate?: Record<string, { left?: string; of?: string; resets?: string }>; seen_at?: number }[]
+  providers: { name: string; dashboard: string | null; rate?: Record<string, { left?: string; of?: string; resets?: string }>; seen_at?: number; plan?: boolean }[]
 }
 export const limits = () => api<Limits>('GET', '/limits')
+
+// ---------- the account's own ChatGPT plan (Sign in with ChatGPT: askcat_server/chatgpt.py) ----------
+// Its tokens never come here: the server keeps them, locked with a key of the sign-in's own, which it keeps wrapped for this browser (as a provider's key).
+// That key comes here once, right after signing in, to be locked with the vault for the account's other browsers.
+export type PlanPolicy = 'off' | 'admin' | 'all'
+export type PlanState = '' | 'limit' | 'ineligible' | 'signin' | 'noplan'
+export type Plan = { allowed: boolean; policy: PlanPolicy; connected: boolean; /** opened in this browser */ here: boolean; sealed: string | null; email: string; name: string; state: PlanState; welcomed: boolean; usage: string }
+export type PlanStep = { step: 'waiting' | 'done' | 'failed'; error?: string; detail?: string; redirect?: string; listening?: boolean; seal?: string } & Partial<Plan>
+export const MANAGE_USAGE = 'https://chatgpt.com/settings/usage'
+export const plan = () => api<Plan>('GET', '/chatgpt')
+export const planStart = (another = false) => api<{ attempt: string; url: string; redirect: string; seconds: number }>('POST', '/chatgpt/start', { another })
+export const planCheck = (attempt: string) => api<PlanStep>('POST', '/chatgpt/check', { attempt })
+export const planPaste = (attempt: string, address: string) => api<PlanStep>('POST', '/chatgpt/paste', { attempt, address })
+export const planCancel = (attempt: string) => api('DELETE', `/chatgpt/start/${encodeURIComponent(attempt)}`)
+export const planWelcomed = () => api('POST', '/chatgpt/welcomed')
+export const planResume = () => api<Plan>('POST', '/chatgpt/resume')
+export const planDisconnect = () => api<{ ok: boolean; revoked: boolean }>('DELETE', '/chatgpt')
+/** The sign-in's key, locked with the vault (asked for) for the account's other browsers. false: the vault wasn't opened */
+export async function planSeal(key: string): Promise<boolean> {
+  const sealed = await seal(key)
+  if (!sealed) return false
+  await api('PUT', '/chatgpt/sealed', { sealed })
+  return true
+}
+/** Opened from the vault in this browser. false: the vault wasn't opened */
+export async function planOpenHere(p: Plan): Promise<boolean> {
+  if (!p.sealed) throw new ApiError(400, 'no key kept')
+  const vault = await askVault()
+  if (!vault) return false
+  const kept = JSON.parse(p.sealed) as Kept
+  const key = await openText(vault, { iv: kept.iv, data: kept.data }, kept.about)
+  await api('PUT', '/chatgpt/here', { key })
+  return true
+}

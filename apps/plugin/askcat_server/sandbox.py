@@ -30,6 +30,8 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import gpu as GPU
+
 MB = 1 << 20
 SKIP = ('__pycache__', '.ipynb_checkpoints', '.venv', 'venv', 'node_modules', '.cache', '.git', '.pytest_cache', '.mypy_cache', '.ruff_cache')  # (not kept: made again by themselves, or thousands of files)
 INDEX = 'https://pypi.org/simple'
@@ -54,13 +56,15 @@ class Limits:
 class Out:
     """What came of a command. `files`: {path: where its new content is, or None: as it was}; None: not known (it was stopped, say): nothing of it is to be kept"""
     code: int | None = None
-    why: str = ''              # ('time', 'memory', 'stopped', 'failed': with `text`)
+    why: str = ''              # ('time', 'memory', 'stopped', 'failed': with `text`; 'gpu': not run, with `gpu`)
     text: str = ''
     cut: bool = False
     ms: int = 0
     files: dict | None = None
     left: dict = field(default_factory=dict)  # (what isn't kept, and why: {'link': {n, some}})
     spool: Path | None = None  # (where those files are, till `done`)
+    gpu: dict | None = None    # (why it wasn't run on the GPU: {why: 'busy', wait} | {why: 'room', free, floor, n} | {why: 'few', n, have} | {why: 'unknown'})
+    on: list | None = None     # (the GPUs it ran on: [{index, name, free, total}])
 
 
 class Stopped(Exception):
@@ -245,7 +249,8 @@ def _read(path: str) -> str:
 
 
 def gpus() -> list[str]:
-    return [p for p in ('/dev/nvidiactl', '/dev/nvidia-uvm', '/dev/nvidia-uvm-tools', '/dev/nvidia-modeset', *(f'/dev/nvidia{i}' for i in range(16))) if os.path.exists(p)]
+    """Whether there's a GPU: the driver's device files there are (which of them a program gets: gpu.py)"""
+    return GPU.nodes_of(None) if GPU._nodes() else []
 
 
 def chart_fonts() -> str:
@@ -270,6 +275,7 @@ class Box:
     def __init__(self, folder: Path):
         self.folder, self.state, self.fonts = Path(folder), {'ok': False, 'why': 'looking'}, 'font.family: DejaVu Sans\n'
         self._room = threading.BoundedSemaphore(2)  # (so many at once on the server, whoever's: the others wait)
+        self.gpu_gate = GPU.Gate(self.folder)  # (and one of them on each GPU)
         self._looking = threading.Lock()
 
     # ---------- whether it works ----------
@@ -354,7 +360,7 @@ class Box:
         return ['/usr/bin/systemd-run', '--user', '--scope', '-q', '--collect', '--description=askcat: code in its sandbox', f'--unit=askcat-run-{secrets.token_hex(8)}', '-p', f'MemoryMax={limits.memory}', '-p', 'MemorySwapMax=0',
                 '-p', f'CPUQuota={int(limits.cpus * 100)}%', '-p', 'CPUWeight=20', '-p', f'TasksMax={limits.procs}', '-p', 'OOMPolicy=continue', '-p', f'RuntimeMaxSec={int(seconds)}', '--']
 
-    def _walls(self, filter_fd: int, limits: Limits, venv: str | None, write: bool = False, net: bool = False, gpu: bool = False) -> list[str]:
+    def _walls(self, filter_fd: int, limits: Limits, venv: str | None, write: bool = False, net: bool = False, gpu: 'GPU.Held | None' = None) -> list[str]:
         part = limits.memory // 8
         out = [self.bwrap, '--unshare-user', '--unshare-all', '--uid', '1000', '--gid', '1000', '--hostname', 'sandbox', '--die-with-parent', '--new-session', '--as-pid-1', '--cap-drop', 'ALL', '--clearenv',
                '--seccomp', str(filter_fd)]
@@ -377,9 +383,11 @@ class Box:
             if os.path.exists(f):
                 out += ['--ro-bind', os.path.realpath(f), f]
         out += ['--proc', '/proc', '--dev', '/dev', '--size', str(part), '--tmpfs', '/dev/shm', '--size', str(part), '--tmpfs', '/tmp']
-        if gpu:
-            for d in gpus():
-                out += ['--dev-bind', d, d]
+        if gpu:  # (its own GPUs' device files only, and CUDA told which they are)
+            for d in GPU.nodes_of(gpu.cards):
+                out += ['--dev-bind', d, '/dev/' + os.path.basename(d)]
+            for k, v in GPU.env_of(gpu.cards).items():
+                out += ['--setenv', k, v]
         if venv:
             out += ['--bind' if write else '--ro-bind', venv, '/venv']
         return out
@@ -395,20 +403,36 @@ class Box:
            'MPLBACKEND': 'Agg', 'MPLCONFIGDIR': '/tmp/matplotlib', 'MATPLOTLIBRC': '/opt/matplotlibrc', 'XDG_CACHE_HOME': '/tmp/cache', 'VIRTUAL_ENV': '/venv'}
 
     # ---------- a command ----------
-    def run(self, command: str, files: dict, limits: Limits, venv: str | None = None, gpu: bool = False, tell=lambda text: None, stop: threading.Event | None = None) -> Out:
-        """`files`: {path: (size, what gives its bytes, piece by piece)}. `tell`: what it has said so far, now and then. Blocks: on a thread. The files that come out are the caller's to let go of (`done`)"""
+    def run(self, command: str, files: dict, limits: Limits, venv: str | None = None, gpu: 'bool | GPU.Use' = False, tell=lambda text: None, stop: threading.Event | None = None) -> Out:
+        """`files`: {path: (size, what gives its bytes, piece by piece)}. `tell`: what it has said so far, now and then. Blocks: on a thread. The files that come out are the caller's to let go of (`done`).
+        `gpu`: with GPUs of its own (one by itself), each with its floor free, and no other program on them (True: one, the floor and wait by themselves)"""
         stop = stop or threading.Event()
         if not self.state.get('ok'):
             return Out(why='failed', text='there is no sandbox on this server')
         if sum(n for n, _ in files.values()) > self.holds(limits):
             return Out(why='failed', text='the files of the workspace are more than a run may hold')
-        while not self._room.acquire(timeout=0.2):
-            if stop.is_set():
+        use = (GPU.Use() if gpu is True else gpu) or None
+        held = None
+        if use:  # (a floor of 0: the memory isn't looked at, as the admin chose)
+            held = self.gpu_gate.take(use, stop)
+            if held == 'stopped':
                 return Out(why='stopped')
+            if isinstance(held, dict):
+                return Out(why='gpu', gpu=held, text=GPU.words(held))
         try:
-            return self._go(command, files, limits, venv, gpu, tell, stop, {})
+            while not self._room.acquire(timeout=0.2):
+                if stop.is_set():
+                    return Out(why='stopped')
+            try:
+                out = self._go(command, files, limits, venv, held, tell, stop, {})
+                if held and held.cards is not None:
+                    out.on = [c.out() for c in held.cards]
+                return out
+            finally:
+                self._room.release()
         finally:
-            self._room.release()
+            if held:
+                self.gpu_gate.give(held)
 
     @staticmethod
     def holds(limits: Limits) -> int:
@@ -418,7 +442,7 @@ class Box:
     def _go(self, command, files, limits, venv, gpu, tell, stop, held) -> Out:
         fds = [self._fd(seccomp(), 'filter'), self._fd((Path(__file__).parent / 'box_run.py').read_bytes(), 'run'), self._fd(self.fonts.encode(), 'fonts')]
         most = self.holds(limits)
-        argv = [*self._scope(limits, limits.seconds + GRACE + 20), *self._walls(fds[0], limits, venv, gpu=gpu), '--size', str(most + 8 * MB), '--tmpfs', '/work', '--ro-bind-data', str(fds[1]), '/opt/run.py',
+        argv = [*self._scope(limits, limits.seconds + GRACE + 20), *self._walls(fds[0], limits, venv, gpu=gpu or None), '--size', str(most + 8 * MB), '--tmpfs', '/work', '--ro-bind-data', str(fds[1]), '/opt/run.py',
                 '--ro-bind-data', str(fds[2]), '/opt/matplotlibrc', '--remount-ro', '/dev', '--remount-ro', '/', '--chdir', '/work']
         n = str(max(1, int(limits.cpus)))
         for k, v in {**self.ENV, **{x: n for x in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_MAX_THREADS')}}.items():

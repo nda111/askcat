@@ -4,7 +4,9 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { api } from './api'
 import { hub } from './hub'
 
-export type Memory = { id: string; text: string; /** asked for, or written by hand (else made by itself) */ own: boolean; /** the chat, and the answer in it, it came with */ chat: string | null; turn: string | null; made: number; changed: number }
+export type Memory = { id: string; text: string; /** asked for, or written by hand (else made by itself) */ own: boolean; /** the chat, and the answer in it, it came with */ chat: string | null; turn: string | null; made: number; changed: number
+  /** brought by an import (an askcat export): from where, when, in which group */
+  came?: { service: string; at?: number; group?: string } | null }
 export type Memories = { use: boolean; auto: boolean; /** a temporary chat reads them (it never makes any) */ temp: boolean; items: Memory[]; most: number; /** the answers whose memories can still be undone */ undo: string[] }
 let s: Memories | null = null, of = 0, asked = 0
 const told = new Set<() => void>()

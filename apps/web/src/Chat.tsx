@@ -1,5 +1,6 @@
 // The chat view: the title bar, as wide as all of it whatever opens below (the open chat's name, renamed in place; a shadow once the chat is scrolled under it; what opens the panel:
 // finding in the chat, its milestones; a temporary chat); its conversation, or, none open, a greeting (one cross-fading into another); and the message box.
+import { ImportMark } from './Import'
 import { Button } from '@corecat/ui/components/button'
 import { ChangingText } from '@corecat/ui/components/changing-text'
 import { Loading } from '@corecat/ui/components/loading'
@@ -10,7 +11,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { cn } from 'cn'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Level } from './api'
-import { levelOf, openBefore, renameChat, setChatModel, setMode, setThink, setWeb, setWork, useChats } from './chats'
+import { levelOf, openBefore, renameChat, setChatModel, setMode, setThink, setWeb, setWork, useChats, type Imported } from './chats'
 import { Composer, type ComposerHandle } from './Composer'
 import { Conversation } from './Conversation'
 import { openFind, openSearch, setPanel, usePanel } from './find'
@@ -29,7 +30,7 @@ import { useTextSize } from './textSize'
 
 /** The chat's name at the top: pressed, a field fades in in its place; renamed, it changes letter by letter; another chat's, or the name
  *  the light model gives it, fades in over it */
-function Title({ id, title, auto }: { id: string; title: string; auto?: string }) {
+function Title({ id, title, auto, from }: { id: string; title: string; auto?: string; from?: Imported }) {
   const [naming, setNaming] = useState<string | null>(null)
   return (
     <div className="relative flex h-8 min-w-0 items-center">
@@ -47,6 +48,7 @@ function Title({ id, title, auto }: { id: string; title: string; auto?: string }
           </motion.button>
         )}
       </AnimatePresence>
+      {from && <ImportMark from={from} />}
     </div>
   )
 }
@@ -113,7 +115,7 @@ export function ChatView({ compact, onMenu }: { compact: boolean; onMenu: () => 
     <div ref={whole} className="relative flex min-h-0 flex-1 flex-col">
       <header data-under={under || undefined} className="bg-background relative z-10 flex h-12 shrink-0 items-center gap-1 px-3 transition-shadow duration-200 data-[under]:shadow-[0_5px_10px_-5px_rgb(0_0_0/.22)]">
         {compact && <Button variant="ghost" size="icon" aria-label={t('menu')} onClick={onMenu}><Menu /></Button>}
-        <AnimatePresence initial={false}>{chat && <motion.div key={inTemp ? 'temp' : 'title'} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} className="min-w-0">{inTemp ? <TempTitle /> : <Title id={chat.id} title={chat.title} auto={chat.named ? undefined : chat.auto} />}</motion.div>}</AnimatePresence>
+        <AnimatePresence initial={false}>{chat && <motion.div key={inTemp ? 'temp' : 'title'} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} className="min-w-0">{inTemp ? <TempTitle /> : <Title id={chat.id} title={chat.title} auto={chat.named ? undefined : chat.auto} from={chat.from} />}</motion.div>}</AnimatePresence>
         {/* (what opens the panel: finding, and, once there's one, the milestones) */}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           <AnimatePresence initial={false}>

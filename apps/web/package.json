@@ -17,6 +17,7 @@
     "katex": "^0.16.47",
     "lucide-react": "^1.88.0",
     "motion": "^15.0.1",
+    "plotly.js-gl3d-dist-min": "^4.3.1",
     "radix-ui": "^1.8.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

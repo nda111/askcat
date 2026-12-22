@@ -35,7 +35,11 @@ export type Turn = { role: Msg['role']; id: string; model?: string; error?: stri
   /** charts and figures made for it as code, by their ids (shows.ts) */
   figures?: string[]; /** (while it's answered) what's being made */ doing?: Doing[]; /** a picture asked for that couldn't be drawn, and why */ undrawn?: string; /** answered by another than the chat's model, which can't take what was attached */ instead?: Instead
   /** how long the answer took */
-  took_ms?: number }
+  took_ms?: number
+  /** (of a group of servers) which of them answered */
+  by?: string
+  /** (imported from another service) files the export named but didn't have */
+  missing?: string[] }
 /** Where the talk turned to something new: the message, its date, a short line. `own`: made by the person */
 export type Milestone = { turn: string; at: number; line: string; own?: true }
 export type Chat = {
@@ -63,10 +67,13 @@ export type Chat = {
   branchOf?: string
   /** in the trash since then (ms): kept TRASH_DAYS, then gone for good */
   trashed?: number
+  /** imported from another service: which, and its conversation there (and the path of its tree, for a branch) */
+  from?: Imported
 }
+export type Imported = { service: 'chatgpt' | 'claude' | string; id: string; branch?: string }
 type Data = Record<string, Chat>
 type Change =
-  | { k: 'chat'; id: string; title: string; model: string; at: number; think?: Level | false; web?: WebMode; mode?: Mode; work?: boolean; named?: true }
+  | { k: 'chat'; id: string; title: string; model: string; at: number; think?: Level | false; web?: WebMode; mode?: Mode; work?: boolean; named?: true; from?: Imported }
   /** (the model's, through its tools) a summary of the chat, a note kept with it */
   | { k: 'about'; id: string; summary?: string; note?: { at: number; text: string } }
   /** a tool let do as it will in this chat (the server writes it, as the person says so), or no more */
@@ -273,7 +280,7 @@ function changed() {
 function applyOne(c: Change, own = false) {
   if (c.k === 'chat') {
     const was = data[c.id], named = c.named || was?.named
-    data[c.id] = { ...(was ?? { turns: [] }), id: c.id, title: named ? c.title : was?.auto ?? c.title, ...(named && { named }), model: c.model, at: Math.max(c.at, data[c.id]?.at ?? 0), ...(c.think !== undefined && { think: c.think }), ...(c.web !== undefined && { web: c.web }), ...(c.mode !== undefined && { mode: c.mode }), ...(c.work !== undefined && { work: c.work }) }
+    data[c.id] = { ...(was ?? { turns: [] }), id: c.id, title: named ? c.title : was?.auto ?? c.title, ...(named && { named }), model: c.model, at: Math.max(c.at, data[c.id]?.at ?? 0), ...(c.think !== undefined && { think: c.think }), ...(c.web !== undefined && { web: c.web }), ...(c.mode !== undefined && { mode: c.mode }), ...(c.work !== undefined && { work: c.work }), ...((c.from ?? was?.from) && { from: c.from ?? was?.from }) }
   }
   else if (c.k === 'about') { const was = data[c.id]; if (was) data[c.id] = { ...was, ...(c.summary && { summary: c.summary }), ...(c.note && { notes: [...(was.notes ?? []), c.note].slice(-50) }) } }
   else if (c.k === 'allow') { const was = data[c.id]; if (was) data[c.id] = { ...was, allowed: [...(was.allowed ?? []).filter((x) => x !== c.tool), ...(c.on ? [c.tool] : [])] } }
@@ -756,7 +763,7 @@ export function mendFigure(turnId: string, figure: string, why: string) {
   const chat = Object.values(data).find((c) => c.turns?.some((t) => t.id === turnId)), turn = chat?.turns.find((t) => t.id === turnId), was = turn && figuresIn(turn.content, turn.figures).find((f) => f.id === figure)
   if (!chat || !turn?.model || !was || !wrote.has(turnId) || tried.has(figure)) return
   tried.add(figure)
-  const tool = was.kind === 'vega-lite' ? 'show_chart' : 'show_figure'
+  const tool = was.kind === 'vega-lite' ? 'show_chart' : was.kind === 'plotly-3d' ? 'show_3d' : 'show_figure'
   let got = { text: '', ids: [] as string[] }
   void ask(turn.model, [{ role: 'user', content: `This could not be drawn: ${why || 'nothing came of it'}\nCall ${tool} once with the same thing mended, and say nothing else.\n\n${was.code.slice(0, 20_000)}` }], (r) => { got = { text: r.text, ids: r.figures ?? [] } }, undefined, false, undefined, undefined, undefined, { mode: 'off' }, true, { mode: 'read' }).done.then(() => {
     const now = data[chat.id]?.turns.find((t) => t.id === turnId), to = figuresIn(got.text, got.ids).find((f) => f.kind === was.kind)
@@ -781,7 +788,7 @@ function write(id: string, turn: Turn, history: Msg[], again?: string, after?: P
     putAsk(id, run.run, r.ask, asTemp || undefined)
     if (r.files && r.files.length > held) { const more = r.files.slice(held).map((f) => f.node); held = r.files.length; if (id === temp) holdFiles(more) }
     const whole = before + r.text
-    last = { ...turn, content: whole, ...(r.waiting && { waiting: r.waiting }), ...(r.web && { web: r.done ? { ...r.web, steps: r.web.steps.filter((x) => x.state !== 'on') } : r.web }), ...(r.work && { work: r.work }), ...(r.done && r.said?.length && { said: r.said }), ...(r.done && r.plan && whole && { plan: true }), ...(r.lost && { lost: true }), ...(r.finish === 'length' && { cut_off: true }), ...(r.done && (!whole || r.blank) && !r.undrawn && !r.error && !r.lost && !r.finish?.match(/^(length|stopped|interrupted)$/) && { blank: true }), ...(r.unread && { unread: r.unread }), ...(r.clipped && { clipped: true }), ...(r.files?.length && { files: [...(turn.files ?? []), ...r.files] }), ...(r.figures?.length && { figures: [...(turn.figures ?? []), ...r.figures] }), ...(!r.done && r.doing?.length && { doing: r.doing }), ...(r.undrawn && { undrawn: r.undrawn }), ...(r.thought && { thought: r.thought, thought_ms: r.thoughtMs }), ...(r.tookMs && { took_ms: r.tookMs }), ...(r.error && { error: r.error }), ...((r.finish === 'stopped' || r.finish === 'interrupted') && { stopped: true, seen: true }), ...(r.finish === 'interrupted' && { interrupted: true }), ...(r.finish === 'repeating' && { repeating: true }) }
+    last = { ...turn, content: whole, ...(r.waiting && { waiting: r.waiting }), ...(r.web && { web: r.done ? { ...r.web, steps: r.web.steps.filter((x) => x.state !== 'on') } : r.web }), ...(r.work && { work: r.work }), ...(r.done && r.said?.length && { said: r.said }), ...(r.done && r.plan && whole && { plan: true }), ...(r.lost && { lost: true }), ...(r.finish === 'length' && { cut_off: true }), ...(r.done && (!whole || r.blank) && !r.undrawn && !r.error && !r.lost && !r.finish?.match(/^(length|stopped|interrupted)$/) && { blank: true }), ...(r.unread && { unread: r.unread }), ...(r.clipped && { clipped: true }), ...(r.files?.length && { files: [...(turn.files ?? []), ...r.files] }), ...(r.figures?.length && { figures: [...(turn.figures ?? []), ...r.figures] }), ...(!r.done && r.doing?.length && { doing: r.doing }), ...(r.undrawn && { undrawn: r.undrawn }), ...(r.thought && { thought: r.thought, thought_ms: r.thoughtMs }), ...(r.tookMs && { took_ms: r.tookMs }), ...(r.by && { by: r.by }), ...(r.error && { error: r.error }), ...((r.finish === 'stopped' || r.finish === 'interrupted') && { stopped: true, seen: true }), ...(r.finish === 'interrupted' && { interrupted: true }), ...(r.finish === 'repeating' && { repeating: true }) }
     applyOne({ k: 'turn', chat: id, turn: last }, true)
     changed()
   }, asTemp ? undefined : { chat: id, turn: { id: turn.id, at: turn.at } }, levelOf(data[id]!.think), again, after, before || undefined, { mode: data[id]!.web ?? 'auto', ...(before && turn.web && { kept: turn.web }) }, asTemp, may)

@@ -3,12 +3,11 @@
 import { Button } from '@corecat/ui/components/button'
 import { ButtonMenu } from '@corecat/ui/components/button-menu'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@corecat/ui/components/dialog'
-import { Checkbox } from '@corecat/ui/components/checkbox'
-import { transitions } from '@corecat/ui/motion'
+import { transitions, useStill } from '@corecat/ui/motion'
 import { cn } from 'cn'
 import { MessageCircleDashed, MessageSquareText, Trash2 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect } from 'react'
+import { useEffect, useId } from 'react'
 import { keepTemp, leave, openChat, startTemp, useChats } from './chats'
 import { t } from './i18n'
 import { memoryFailed, toMemorySettings } from './Memory'
@@ -26,14 +25,47 @@ export function TempButton() {
   ) : button
 }
 
-/** Whether answers here use what's remembered of the person: from the next one on, and in the next temporary chat too. Off as a whole in Settings: off here, and it says so */
-function MemorySwitch({ by }: { by?: string }) {
-  const m = useMemories(true, memoryFailed), on = !!m && m.use && m.temp
-  // (its room is kept till the server has told)
+// askcat's cat (icons/logo.svg) without its three dots: where those are, it has eyes here
+const CAT = 'M4 10 L4 3.5 L8.5 7 L15.5 7 L20 3.5 L20 10 C21.3 11 22 12.4 22 14 C22 17 19.6 19 16.5 19 L10.5 19 L5.5 22.5 L6.4 18.7 C3.9 18.1 2 16.3 2 14 C2 12.4 2.7 11 4 10 Z'
+/** askcat's cat, its eyes open (what's remembered is seen: used) or closed (not used). Told apart by their shape, not their colour: round eyes with a
+ *  glint, or two closed, smiling lids. Between them the eyes close or open (a short blink); the end state at once where things shouldn't move.
+ *  The eyes are cut out of the cat, as the logo's dots are, so they're right on any background */
+function CatEyes({ open, className }: { open: boolean; className?: string }) {
+  const still = useStill(), how = still ? { duration: 0 } : transitions.base, mask = `cat-eyes-${useId().replace(/:/g, '')}`
   return (
-    <label className={cn('text-foreground flex min-h-8 shrink-0 items-center gap-1 rounded-md px-1 text-xs sm:gap-1.5 sm:px-1.5 transition-opacity', !m && 'invisible', m && !m.use && 'text-muted-foreground')} title={by ? undefined : t(on ? 'tempMemoryOn' : m?.use === false ? 'tempMemoryNone' : 'tempMemoryOff')}>
-      <Checkbox id={by ? 'temp-memory' : 'temp-memory-title'} aria-describedby={by} checked={on} disabled={!m?.use} onCheckedChange={(to) => void setMemory({ temp: to === true }).catch(memoryFailed)} />{t(by ? 'tempMemory' : 'tempMemoryShort')}
-    </label>
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className} data-eyes={open ? 'open' : 'closed'}>
+      <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <path d={CAT} fill="#fff" />
+        {[9, 15].map((x) => (
+          <g key={x}>
+            <motion.g data-eye initial={false} animate={{ scaleY: open ? 1 : 0.08, opacity: open ? 1 : 0 }} transition={how} style={{ originX: `${x}px`, originY: '13.6px' }}>
+              <ellipse cx={x} cy="13.6" rx="1.45" ry="1.75" fill="#000" />
+              <circle cx={x + 0.5} cy="12.95" r="0.48" fill="#fff" />
+            </motion.g>
+            <motion.path data-lid initial={false} animate={{ opacity: open ? 0 : 1 }} transition={how} d={`M${x - 1.55} 13.3 Q${x} 15.1 ${x + 1.55} 13.3`} fill="none" stroke="#000" strokeWidth="1" strokeLinecap="round" />
+          </g>
+        ))}
+      </mask>
+      <rect width="24" height="24" fill="currentColor" mask={`url(#${mask})`} />
+    </svg>
+  )
+}
+
+/** Whether answers here use what's remembered of the person: from the next one on, and in the next temporary chat too. Off as a whole in Settings: off here, not to be pressed, and it says so.
+ *  A button that stays pressed (aria-pressed): pressed, the cat's eyes are open and see what's remembered. Its hover only darkens it a very little (light and dark),
+ *  not the ghost button's own, which changes its colour too */
+function MemorySwitch({ by }: { by?: string }) {
+  const m = useMemories(true, memoryFailed), on = !!m && m.use && m.temp, id = by ? 'temp-memory' : 'temp-memory-title'
+  const says = t(on ? 'tempMemoryOnPress' : m?.use === false ? 'tempMemoryNone' : 'tempMemoryOffPress')
+  // (its room is kept till the server has told; the title on what's around it, as a button that can't be pressed shows none of its own)
+  return (
+    <span className={cn('flex shrink-0 items-center transition-opacity', !m && 'invisible')} title={says}>
+      <Button variant="ghost" size={by ? 'icon-lg' : 'icon-sm'} id={id} aria-label={t('tempMemory')} aria-pressed={on} aria-describedby={by ?? `${id}-says`} data-state={on ? 'checked' : 'unchecked'} disabled={!m?.use}
+        onClick={() => void setMemory({ temp: !on }).catch(memoryFailed)} className={cn('text-primary hover:text-primary rounded-full pointer-coarse:size-11 hover:bg-black/[.035] disabled:opacity-60 dark:hover:bg-black/[.14]', !m?.use && 'text-muted-foreground')}>
+        <CatEyes open={on} className={by ? 'size-7' : 'size-5'} />
+      </Button>
+      {!by && <span id={`${id}-says`} className="sr-only">{says}</span>}
+    </span>
   )
 }
 

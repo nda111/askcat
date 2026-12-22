@@ -11,21 +11,23 @@ import { Code2, Copy, Download, ImageIcon, Maximize2, RotateCw } from 'lucide-re
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { docOf, inert, type Kind } from './figure/doc'
+import { docOf, inert, NO_WEBGL, type Kind } from './figure/doc'
 import { currentLang, t } from './i18n'
 import { canCopy, copyPng, saveNewToDbcat } from './pictures'
 import { aboutOf } from './shows'
 
 const SILENT = 5000, FIRST = 12000, PING = 1500   // (ms: without an answer, while it's in sight; till it's first drawn, the chart's script read; between looks)
 const LEAST = 48, MOST = 720, SAID = 400          // (px; how many things a frame may say in a second)
-const ROOM: Record<Kind, number> = { 'vega-lite': 300, svg: 320 }
+const ROOM: Record<Kind, number> = { 'vega-lite': 300, svg: 320, 'plotly-3d': 380 }
 const highs = new Map<string, number>()
 
 // ---- the browser has all such frames in one process: one that hangs holds up the others. Then they all leave it, for it to be ended; those that had been drawn are drawn again, and one that hadn't, which is what it hung on, is stopped
 const hung = () => dispatchEvent(new Event('askcat:figure-hung')), AWAY = 1200
 
-let script: Promise<string> | undefined
-const chartScript = () => (script ??= fetch(new URL('figure-vega.js', document.baseURI)).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.text() }).catch((e: unknown) => { script = undefined; throw e }))
+// (each chart's script, read the first time there's one of its kind: Vega's for charts, Plotly's for 3D)
+const scripts = new Map<string, Promise<string>>()
+const scriptOf = (name: string) => { if (!scripts.has(name)) scripts.set(name, fetch(new URL(name, document.baseURI)).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.text() }).catch((e: unknown) => { scripts.delete(name); throw e })); return scripts.get(name)! }
+const chartScript = (kind: Kind) => (kind === 'vega-lite' ? scriptOf('figure-vega.js') : kind === 'plotly-3d' ? scriptOf('figure-plotly.js') : Promise.resolve(undefined))
 
 // ---- the app's own letters, for the frame: it can fetch nothing, so it's handed the pieces its words need
 type Face = { family: string; range: string; adjust: string; data: ArrayBuffer }
@@ -76,7 +78,7 @@ function Frame({ kind, code, about, big, high, state, onState, onHigh, ask }: { 
       if (++count > SAID) return end('stopped')
       heard = now
       if (m.k === 'here') {
-        void Promise.all([kind === 'vega-lite' ? chartScript() : undefined, facesFor(`${code} 0123456789abcdefghijklmnopqrstuvwxyz`)]).then(([vega, fonts]) => {
+        void Promise.all([chartScript(kind), facesFor(`${code} 0123456789abcdefghijklmnopqrstuvwxyz`)]).then(([vega, fonts]) => {
           if (!on) return
           heard = performance.now()
           send({ k: 'draw', doc: docOf(kind, code, { dark, big, lang: currentLang(), vega }), title: about, fonts })
@@ -92,7 +94,7 @@ function Frame({ kind, code, about, big, high, state, onState, onHigh, ask }: { 
           waits.set(id, (r) => { clearTimeout(late); if (as === 'svg' && r.svg) done(r.svg); else if (as === 'png' && r.png) done(new Blob([r.png], { type: 'image/png' })); else not(new Error('no picture')) })
           send({ k: 'give', as, n: id })
         }))
-      } else if (m.k === 'error' && !drawn) end('failed', typeof m.message === 'string' ? m.message.slice(0, 300) : '')
+      } else if (m.k === 'error' && !drawn) end('failed', m.message === NO_WEBGL ? NO_WEBGL : typeof m.message === 'string' ? m.message.slice(0, 300) : '')
       else if (m.k === 'given' && typeof m.n === 'number') { const f = waits.get(m.n); waits.delete(m.n); f?.({ svg: typeof m.svg === 'string' ? m.svg : '', png: m.png instanceof ArrayBuffer ? m.png : null }) }
     }
     addEventListener('message', listen)
@@ -134,7 +136,8 @@ export function Figure({ kind, code, id, big = false, onFailed }: { kind: Kind; 
     return () => { removeEventListener('askcat:figure-hung', out); clearTimeout(timer) }
   }, [])
   useEffect(() => { if (!near) setState((s) => (s === 'drawn' ? 'drawing' : s)) }, [near])
-  const on = (s: State, x = '') => { setState(s); setWhy(x); if (s === 'failed' && !told.current) { told.current = true; onFailed?.(x) } }
+  // (a browser that can't draw in 3D: said so; not the chart's fault, so not given back to be mended)
+  const on = (s: State, x = '') => { setState(s); setWhy(x === NO_WEBGL ? t('figureNoWebgl') : x); if (s === 'failed' && x !== NO_WEBGL && !told.current) { told.current = true; onFailed?.(x) } }
   const tall = (h: number) => { highs.set(key, h); setHigh(h) }
   const off = state === 'failed' || state === 'stopped'
   // ---- as a file, or on the clipboard
@@ -145,7 +148,7 @@ export function Figure({ kind, code, id, big = false, onFailed }: { kind: Kind; 
   const picture = !off, copyCode = { label: t('copyCode'), icon: Copy, run: () => void navigator.clipboard.writeText(code).then(() => toast(t('copied'))) }
   const menu = [
     [...(picture && canCopy() ? [{ label: t('copyPicture'), icon: ImageIcon, run: () => void copyPng(png()) }] : []), copyCode],
-    [...(picture ? [{ label: t('downloadAs', { kind: 'PNG' }), icon: Download, run: tried(async () => download(await png(), `${name}.png`)) }] : []), ...(picture || kind === 'svg' ? [{ label: t('downloadAs', { kind: 'SVG' }), icon: Download, run: tried(async () => download(await svg(), `${name}.svg`)) }] : [])],
+    [...(picture ? [{ label: t('downloadAs', { kind: 'PNG' }), icon: Download, run: tried(async () => download(await png(), `${name}.png`)) }] : []), ...(kind === 'plotly-3d' ? [{ label: t('downloadAs', { kind: 'JSON' }), icon: Download, run: () => download(new Blob([pretty(code)], { type: 'application/json' }), `${name}.json`) }] : picture || kind === 'svg' ? [{ label: t('downloadAs', { kind: 'SVG' }), icon: Download, run: tried(async () => download(await svg(), `${name}.svg`)) }] : [])],
     picture ? [{ label: t('saveToDbcat'), icon: DbcatLogo, focuses: true, run: tried(async () => saveNewToDbcat(await png(), `${name}.png`)) }] : [],
   ]
   return (
@@ -171,7 +174,7 @@ export function Figure({ kind, code, id, big = false, onFailed }: { kind: Kind; 
       <AnimatePresence initial={false}>
         {seen && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="shrink-0 overflow-hidden">
-            <pre data-figure-source="" className="bg-muted max-h-80 overflow-auto rounded-md p-3 font-mono text-[0.82em] leading-relaxed whitespace-pre-wrap select-text">{kind === 'vega-lite' ? pretty(code) : code}</pre>
+            <pre data-figure-source="" className="bg-muted max-h-80 overflow-auto rounded-md p-3 font-mono text-[0.82em] leading-relaxed whitespace-pre-wrap select-text">{kind === 'svg' ? code : pretty(code)}</pre>
           </motion.div>
         )}
       </AnimatePresence>

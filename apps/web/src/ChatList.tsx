@@ -10,14 +10,17 @@ import { createSelection } from '@corecat/ui/lib/selection'
 import { moveIn } from '@corecat/ui/lib/tree'
 import { transitions } from '@corecat/ui/motion'
 import { cn } from 'cn'
-import { ChevronRight, Folder, FolderOpen, FolderPlus, GitBranch, MessageSquare, Pencil, Star, StarOff, Trash2 } from 'lucide-react'
+import { ChevronRight, Folder, FolderOpen, FolderPlus, GitBranch, Import, MessageSquare, Pencil, Star, StarOff, Trash2 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { did, newGroup, nodesOf, openChat, placeAll, redo, renameChat, takeOut, toggleFav, trashChats, trashed, undo, undoThis, untrash, useChats, type Chat } from './chats'
 import { isKey, isTyping } from '@corecat/ui/lib/keys'
-import { CheckCheck, FolderOutput, MessageSquareText } from 'lucide-react'
+import { CheckCheck, FileDown, FolderOutput, MessageSquareText } from 'lucide-react'
+import { DbcatLogo } from '@corecat/ui/drive'
+import { downloadChat, saveChat } from './Export'
 import { useEffect } from 'react'
 import { openTrash } from './ui'
+import { ImportMark, toImportSettings } from './Import'
 import { toast } from 'sonner'
 import { t } from './i18n'
 import { wordsOf } from './shows'
@@ -101,6 +104,7 @@ export function ChatList({ onPicked }: { onPicked?: () => void }) {
       [...(n.kind === 'group' ? [] : [{ label: n.fav ? t('unfavourite') : t('favourite'), icon: n.fav ? StarOff : Star, ...KEYS.favourite, run: () => toggleFav([n.id]) }]),
         ...(inGroup(n) ? [{ label: t('removeFrom', { name: groupName(n) }), icon: FolderOutput, ...KEYS.takeOut, run: () => takeOut([n.id]) }] : []),
         { label: t('selectAll'), icon: CheckCheck, ...KEYS.selectAll, run: () => picked.set(nodes.map((x) => x.id)) }],
+      n.kind === 'group' ? [] : [{ label: t('exportChat'), icon: FileDown, run: () => void downloadChat(n.id, nameOf(n)) }, { label: t('exportChatSave'), icon: DbcatLogo, run: () => void saveChat(n.id, nameOf(n)) }],
       [{ label: t('remove'), icon: Trash2, ...KEYS.trash, destructive: true, run: () => remove([n.id]) }],
     ].filter((g) => g.length)
   }
@@ -167,6 +171,8 @@ export function ChatList({ onPicked }: { onPicked?: () => void }) {
             )}
             <h2 className="text-muted-foreground flex h-7 items-center px-3 text-xs font-medium">
               <span className="flex-1">{t('chats')}</span>
+              <button type="button" id="import-open" aria-label={t('importTitle')} title={t('importTitle')} onClick={toImportSettings}
+                className="hover:text-foreground hover:bg-selected/60 grid size-6 place-items-center rounded-md transition-colors"><Import className="size-3.5" /></button>
               <button type="button" id="new-group" aria-label={t('newGroup')} title={`${t('newGroup')} (Shift+N)`} onClick={() => addGroup()}
                 className="hover:text-foreground hover:bg-selected/60 grid size-6 place-items-center rounded-md transition-colors"><FolderPlus className="size-3.5" /></button>
             </h2>
@@ -191,6 +197,7 @@ export function ChatList({ onPicked }: { onPicked?: () => void }) {
                         ? <><ChevronRight className={cn('-mr-1.5 -ml-1 !size-3.5 transition-transform duration-200', st.open && 'rotate-90')} />{n.branchOf ? <GitBranch /> : st.open ? <FolderOpen /> : <Folder />}</>
                         : n.fav ? <Star className="text-primary" /> : <MessageSquare />}
                       {label(n)}
+                      {n.from && <ImportMark from={n.from} />}
                       {c.busy[n.id] && <span className="bg-primary size-1.5 shrink-0 animate-pulse rounded-full" />}
                     </div>
                   </ActionMenu>

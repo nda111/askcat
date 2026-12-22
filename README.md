@@ -33,8 +33,8 @@ It's one of the CSW Studio family: [tabcat](https://github.com/nda111/tabcat) ke
 ## Getting started
 
 Open [askcat.ghyeok.com](https://askcat.ghyeok.com/) and connect your CSW Studio server (hubcat). Then pick one of the server's own
-models, or add a key in Settings → My keys, and ask. A key comes from the provider's own site and is billed there: a Claude or
-ChatGPT subscription can't be used.
+models, or add a key in Settings → My keys, and ask. A key comes from the provider's own site and is billed there. A ChatGPT plan
+(Plus, Pro) can be used too, by signing in with ChatGPT in Settings, where the server's admin allows it; a Claude or Gemini subscription can't.
 
 ## What you can do
 
@@ -43,7 +43,8 @@ ChatGPT subscription can't be used.
 - Keep your keys on the server, locked with your vault. Each browser opens a key once with your vault password.
 - Use the same models from agents (Goose, OpenCode, Codex CLI) through the server's OpenAI-compatible endpoint, with a token of their own.
 - Ask for a picture in any chat: the server's picture model draws it, and the chat goes on with its own model.
-- Charts and diagrams in the answer, some with sliders to try values, drawn shut off from the page and the internet.
+- Chats exported from ChatGPT, Claude or another askcat imported, read by your server alone, each import in a group of its own; your chats exported, one as Markdown or all as one zip.
+- Charts and diagrams in the answer, some with sliders to try values, some in 3D to turn, drawn shut off from the page and the internet.
 - Change a picture a model made: draw on it, pin notes to places or say what to change, and get a new one. The first stays as it was.
 - Let askcat remember what helps in later chats: what you do, what you're working on, how you like answers. Say "remember that …" or let it
   notice by itself, and see, change or delete it all in Settings.
@@ -71,6 +72,8 @@ would come with them. Nothing is installed until you allow it.
 See the [privacy statement](https://askcat.ghyeok.com/privacy.html).
 Your keys are kept on your server in two forms: one locked with your vault, and one locked for each browser or agent you opened them in.
 The server opens a key only while it answers that browser's or agent's request.
+Signing in with ChatGPT is kept the same way: its tokens are only on your server, locked so that it can use them only while it answers you, with your name and email
+from the sign-in. What you ask a ChatGPT plan model goes to OpenAI, as with a key; nobody else on the server can use your plan, and its admin can't read the sign-in.
 
 ## Your own server
 
@@ -121,6 +124,18 @@ many come first. An account can have 10 answers waiting or being written. If you
 [askcat]
 at_once = 2
 ```
+
+### Models on other computers
+
+Another computer on your network with Ollama (or another OpenAI-compatible server) can lend its models: Server settings, **Other servers of models**, its name and
+address, such as `http://192.168.0.20:11434`. Only this server reaches it, and everyone here may use its models. Ollama there must listen on the network
+(`OLLAMA_HOST=0.0.0.0`); keep it off the internet.
+
+A model on two or more of them, this server's own Ollama included, can be used as one: Server settings suggests it, or **Use servers together** makes a group by hand. Each request
+goes to the one with the fewest under way; one that doesn't answer, or not within two minutes of being asked, is left out for a minute and the request goes to the next.
+An answer once begun stays where it began: if that server stops halfway, the answer says so and isn't asked again elsewhere. A chat stays on the same Ollama when it can, as it
+reads a long chat again faster. Server settings shows each member as it is now; an answer's Info says which server wrote it. Anyone can group their own providers of one model
+in Settings, under their keys, though for paid ones that's rarely worth it.
 
 ### Searching the web
 
@@ -179,7 +194,17 @@ Newer Ubuntus let no program make a sandbox without a rule for it: Server settin
 In Docker, on macOS and on Windows it stays off. Everything else works there, the workspace's files included.
 
 A program sees the files of its own chat and Python, and nothing else of the computer: no network, not your home folder, not askcat's data or keys. Its time, memory,
-processors and files have limits, which you can change there. It may use the GPU only if you allow that too, for each account.
+processors and files have limits, which you can change there. It may use a GPU only if you allow that too, for each account. A program gets a GPU of its own, the one with the most
+memory free, and sees only that one; only one program uses a GPU at a time, so on a computer with several, as many run at once. Another waits, up to two minutes, and none starts
+while less than 1 GiB of its GPU's memory is free, so a model already loaded there isn't pushed out. A program may ask for more than one GPU if you allow it (`gpu_most`). To change
+these, in Server settings → Edit the settings file, or in the server's `config.toml`:
+
+```toml
+[askcat]
+gpu_floor = 2048  # MiB of a GPU's memory that must be free (0: don't look)
+gpu_wait = 300    # seconds a program waits for a GPU before it's refused
+gpu_most = 2      # GPUs one program may ask for (1 at first)
+```
 Python packages are installed with [uv](https://github.com/astral-sh/uv) (Apache-2.0 or MIT), which comes along with askcat's plugin: ready-made ones of pypi.org only, so nothing of theirs
 runs while they're installed, and each only after the person has allowed it once.
 

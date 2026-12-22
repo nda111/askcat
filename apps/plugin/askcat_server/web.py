@@ -249,13 +249,15 @@ async def search(base: str, q: str) -> dict:
         if r.status_code >= 400:
             raise WebError(f'the search said {r.status_code}')
         got = json.loads(body)
-        found, away = got.get('results') or [], got.get('unresponsive_engines') or []
+        found, away, boxes = got.get('results') or [], got.get('unresponsive_engines') or [], got.get('infoboxes') or []
     except asyncio.TimeoutError:
         raise WebError('the search took too long') from None
     except (httpx.HTTPError, ValueError, AttributeError):
         raise WebError('the search could not be reached') from None
     out, seen, engines = [], set(), set()
-    for x in found if isinstance(found, list) else []:
+    # (an encyclopedia's summary, such as Wikipedia's, comes as a box beside the results: first, as a result of its own)
+    boxes = [{**x, 'title': x.get('infobox'), 'url': x.get('id') or next((u.get('url') for u in x.get('urls') or [] if isinstance(u, dict)), None)} for x in (boxes[:2] if isinstance(boxes, list) else []) if isinstance(x, dict)]
+    for x in boxes + (found if isinstance(found, list) else []):
         if not isinstance(x, dict):
             continue
         engines.update(e for e in x.get('engines') or [] if isinstance(e, str))

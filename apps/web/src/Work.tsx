@@ -11,6 +11,7 @@ import { undoWork, type WorkLook, type WorkStep } from './api'
 import { chatWith } from './chats'
 import { FileChip } from './FileChip'
 import { t, type TextKey } from './i18n'
+import { runOff, useModels } from './models'
 
 const KIND: Record<string, { icon: typeof List; word: TextKey; ask: TextKey; tool: TextKey }> = {
   list_files: { icon: List, word: 'wList', ask: 'askList', tool: 'tList' }, read_file: { icon: ScanText, word: 'wRead', ask: 'askReadFile', tool: 'tReadFile' },
@@ -22,13 +23,14 @@ const KIND: Record<string, { icon: typeof List; word: TextKey; ask: TextKey; too
 export const workAsk = (tool: string) => (KIND[tool] ? t(KIND[tool].ask) : undefined)
 export const workTool = (tool: string) => (KIND[tool] ? t(KIND[tool].tool) : undefined)
 
-/** Whether the chat has a workspace */
+/** Whether the chat has a workspace: on the button only its name; what's chosen (and why it can't be, or can't run code) said once it's pressed */
 export function WorkSwitch({ on, onChange, unable }: { on: boolean; onChange: (on: boolean) => void; /** why it can't have one */ unable?: string }) {
-  const lit = on && !unable
-  return <Button size="icon-sm" variant="ghost" id="work" role="switch" aria-checked={lit} aria-label={t('workspace')} aria-disabled={!!unable} title={unable ?? t(on ? 'workOn' : 'workOff')} onClick={() => { if (!unable) onChange(!on) }} className={cn('shrink-0 rounded-full', lit && 'bg-selected text-primary', unable && 'opacity-50')}><FolderCode /></Button>
+  const lit = on && !unable, off = runOff(useModels())
+  return <Button size="icon-sm" variant="ghost" id="work" role="switch" aria-checked={lit} aria-label={t('workspace')} aria-disabled={!!unable} title={t('workspace')} onClick={() => { const to = !on; if (!unable) onChange(to); toast(unable ?? (off ? `${t(to ? 'workOn' : 'workOffNoRun')} ${off}` : t(to ? 'workOn' : 'workOff')), { id: 'work' }) }} className={cn('shrink-0 rounded-full', lit && 'bg-selected text-primary', unable && 'opacity-50')}><FolderCode /></Button>
 }
 
-const whyOf = (s: WorkStep) => (s.state !== 'failed' ? '' : s.why === 'time' ? t('wTime') : s.why === 'memory' ? t('wMemory') : s.why === 'room' ? t('wRoom') : s.code !== undefined ? t('wCode', { n: String(s.code) }) : t('wFailed'))
+const gpuWhy = (g: NonNullable<WorkStep['gpu_why']>) => (g.why === 'busy' ? t('wGpuBusy', { n: String(g.wait) }) : g.why === 'room' ? t('wGpuRoom', { free: String(g.free), floor: String(g.floor) }) : g.why === 'few' ? t('wGpuFew', { n: String(g.n), have: String(g.have) }) : t('wGpuUnread'))
+const whyOf = (s: WorkStep) => (s.state !== 'failed' ? '' : s.why === 'gpu' && s.gpu_why ? gpuWhy(s.gpu_why) : s.why === 'time' ? t('wTime') : s.why === 'memory' ? t('wMemory') : s.why === 'room' ? t('wRoom') : s.code !== undefined ? t('wCode', { n: String(s.code) }) : t('wFailed'))
 const Step = memo(function Step({ s, live, onUndo }: { s: WorkStep; live: boolean; onUndo?: () => Promise<void> }) {
   const on = s.state === 'on', k = KIND[s.k], Icon = k?.icon ?? List, [open, setOpen] = useState(false), shown = !!s.out && (open || (on && live)), end = useRef<HTMLPreElement>(null), why = whyOf(s), [undoing, setUndoing] = useState(false)
   const long = s.what.includes('\n') || s.what.length > 60
@@ -40,6 +42,7 @@ const Step = memo(function Step({ s, live, onUndo }: { s: WorkStep; live: boolea
       <span className={cn('shrink-0', on && 'animate-pulse')}>{k ? t(k.word) : s.k}</span>
       {s.what && <span className={cn('min-w-0 truncate', s.k === 'run' && 'font-mono text-[0.92em]')} title={s.what}><span className={cn(s.undone && 'line-through opacity-70')}>{s.what.split('\n')[0]}</span></span>}
       {s.undone && <span className="shrink-0" data-undone="">· {t('stepUndone')}</span>}
+      {s.gpu && !why && <span className="shrink-0" data-gpu="">· {on && s.wait ? t('wGpuWait', { n: String(s.wait) }) : s.on?.length ? t('wGpuOn', { list: s.on.join(', ') }) : s.gpus ? `GPU ×${s.gpus}` : 'GPU'}</span>}
       {why && <span className="text-destructive shrink-0">· {why}</span>}
     </>
   )

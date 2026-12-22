@@ -29,10 +29,22 @@ const chartScript = () => (drawn ??= build({
   configFile: false, logLevel: 'error', publicDir: false, define: { 'process.env.NODE_ENV': '"production"' },
   build: { write: false, minify: true, lib: { entry: fileURLToPath(new URL('src/figure/vega.ts', import.meta.url)), formats: ['iife'], name: 'askcatVega' } },
 }).then((r) => ([r].flat() as { output: { type: string; code?: string }[] }[])[0]!.output.find((x) => x.type === 'chunk')!.code!))
+// Plotly's 3D, the same way, for 3D charts (src/figure/plotly.ts): figure-plotly.js, read only when there's first a 3D chart
+let drawn3d: Promise<string> | undefined
+const chartScript3d = () => (drawn3d ??= build({
+  configFile: false, logLevel: 'error', publicDir: false, define: { 'process.env.NODE_ENV': '"production"' },
+  build: { write: false, minify: true, lib: { entry: fileURLToPath(new URL('src/figure/plotly.ts', import.meta.url)), formats: ['iife'], name: 'askcatPlotly' } },
+}).then((r) => ([r].flat() as { output: { type: string; code?: string }[] }[])[0]!.output.find((x) => x.type === 'chunk')!.code!))
 const charts: Plugin = {
   name: 'askcat-charts',
-  configureServer: (server) => { server.middlewares.use('/figure-vega.js', (_, res) => { void chartScript().then((code) => { res.setHeader('Content-Type', 'text/javascript'); res.end(code) }) }) },
-  async generateBundle() { this.emitFile({ type: 'asset', fileName: 'figure-vega.js', source: await chartScript() }) },
+  configureServer: (server) => {
+    server.middlewares.use('/figure-vega.js', (_, res) => { void chartScript().then((code) => { res.setHeader('Content-Type', 'text/javascript'); res.end(code) }) })
+    server.middlewares.use('/figure-plotly.js', (_, res) => { void chartScript3d().then((code) => { res.setHeader('Content-Type', 'text/javascript'); res.end(code) }) })
+  },
+  async generateBundle() {
+    this.emitFile({ type: 'asset', fileName: 'figure-vega.js', source: await chartScript() })
+    this.emitFile({ type: 'asset', fileName: 'figure-plotly.js', source: await chartScript3d() })
+  },
 }
 
 // What others wrote that's in the page: each package it's made of, with its licence (as dbcat's), for About's "Open source used"

@@ -48,6 +48,8 @@ create table if not exists askcat_memory_read ( -- (the questions read already: 
 """
 # (a step of its own, 1.0.0-dev.27: whether a temporary chat reads them; what was chosen last)
 IN_TEMP = 'alter table askcat_memory_set add column temp integer not null default 1;'
+# (1.0.0-dev.32: one brought by an import, where it came from: JSON {service, at (ms), group}, so the person can tell them apart)
+CAME = 'alter table askcat_memories add column came text;'
 
 
 class Refused(Exception):
@@ -418,11 +420,45 @@ def choose(db, uid: int, use=None, auto=None, temp=None):
 
 def all_of(db, uid: int) -> list[dict]:
     """The account's facts, the oldest first (so what's told of them stays in one order)"""
-    return [dict(r) for r in db.q('select id, text, own, chat, turn, made, changed from askcat_memories where user_id = ? order by made, id', uid)]
+    out = [dict(r) for r in db.q('select id, text, own, chat, turn, made, changed, came from askcat_memories where user_id = ? order by made, id', uid)]
+    for m in out:
+        try:
+            m['came'] = json.loads(m['came']) if m['came'] else None
+        except ValueError:
+            m['came'] = None
+    return out
 
 
 def _put(db, uid: int, m: dict):
-    db.run('insert into askcat_memories (id, user_id, text, own, chat, turn, made, changed) values (?, ?, ?, ?, ?, ?, ?, ?)', m['id'], uid, m['text'], int(m['own']), m['chat'], m['turn'], m['made'], m['changed'])
+    came = json.dumps(m['came'], separators=(',', ':')) if m.get('came') else None
+    db.run('insert into askcat_memories (id, user_id, text, own, chat, turn, made, changed, came) values (?, ?, ?, ?, ?, ?, ?, ?, ?)', m['id'], uid, m['text'], int(m['own']), m['chat'], m['turn'], m['made'], m['changed'], came)
+
+
+def came_ok(x) -> dict | None:
+    """Where an imported one came from, as it's kept: only these few plain fields"""
+    if not isinstance(x, dict) or not isinstance(x.get('service'), str) or not 0 < len(x['service']) <= 32:
+        return None
+    return {'service': x['service'], **({'at': int(x['at'])} if isinstance(x.get('at'), (int, float)) and not isinstance(x.get('at'), bool) else {}),
+            **({'group': x['group']} if isinstance(x.get('group'), str) and len(x['group']) <= 64 else {})}
+
+
+def bring(db, uid: int, m: dict, came: dict) -> str:
+    """One brought by an import (an askcat export's): as it was, marked with where it came from. Never a secret, never past the most an account has, never one that's there already.
+    'added', or why not: 'secret', 'long', 'none', 'full', 'same'"""
+    try:
+        text = _checked(m.get('text'))
+    except Refused as e:
+        return e.code
+    ok = lambda x: x if isinstance(x, str) and 0 < len(x) <= 64 else None
+    when = lambda x: float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x <= time.time() + 60 else time.time()
+    with db.all_or_nothing():
+        there = all_of(db, uid)
+        if any(alike(x['text'], text) > 0.85 and re.findall(r'\d+', x['text']) == re.findall(r'\d+', text) for x in there):
+            return 'same'
+        if len(there) >= MOST:
+            return 'full'
+        _put(db, uid, {'id': secrets.token_hex(8), 'text': text, 'own': bool(m.get('own')), 'chat': ok(m.get('chat')), 'turn': ok(m.get('turn')), 'made': when(m.get('made')), 'changed': when(m.get('changed')), 'came': came_ok(came)})
+    return 'added'
 
 
 def _noted(db, uid: int, at: dict | None, mid: str, how: str, was: dict | None, now: str | None):
@@ -504,7 +540,7 @@ def back(db, uid: int, m: dict) -> str:
         if len(all_of(db, uid)) >= MOST:
             raise Refused('full')
         mid = m['id'] if isinstance(m.get('id'), str) and re.fullmatch('[0-9a-f]{16}', m['id']) and not db.one('select 1 from askcat_memories where id = ?', m['id']) else secrets.token_hex(8)
-        _put(db, uid, {'id': mid, 'text': text, 'own': bool(m.get('own')), 'chat': ok(m.get('chat')), 'turn': ok(m.get('turn')), 'made': when(m.get('made')), 'changed': when(m.get('changed'))})
+        _put(db, uid, {'id': mid, 'text': text, 'own': bool(m.get('own')), 'chat': ok(m.get('chat')), 'turn': ok(m.get('turn')), 'made': when(m.get('made')), 'changed': when(m.get('changed')), 'came': came_ok(m.get('came'))})
     return mid
 
 

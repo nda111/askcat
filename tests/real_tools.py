@@ -31,6 +31,10 @@ CASES = [
     # (more of the memory's)
     ('Remember: my bike is a green Brompton', {'remember'}), ('Keep in mind that I never cook with gas', {'remember'}), ('우리 집 강아지 이름 두부라는 거 기억해 줘', {'remember'}), ('영어로 답할 땐 쉬운 단어만 써 줘. 이거 기억해', {'remember'}),
     ("Don't forget that I work night shifts. And what's a good nap length?", {'remember'}), ('울산에서 일한다는 기억은 지워 줘', {'forget'}),
+    # (3D: only what needs a third dimension; the flat ones above stay flat)
+    ('z = sin(x)*cos(y) 를 3D 곡면으로 그려 줘', {'show_3d'}), ('Show me the saddle z = x^2 - y^2 in 3D', {'show_3d'}), ('이 점들을 3차원 산점도로: (1,2,3), (2,1,4), (3,3,1), (4,2,2)', {'show_3d'}),
+    ('Plot a 3D surface of the function z = exp(-(x^2+y^2))', {'show_3d'}), ('키 160·170·180, 몸무게 55·65·80, 나이 20·30·40인 세 사람을 3D로 보여 줘', {'show_3d'}), ('Draw a pyramid in 3D: a square base and one apex', {'show_3d'}),
+    ('3차원 공간이 뭔지 설명해 줘', set()), ('y = 2x + 1 그래프 그려 줘', {'show_function'}),
 ]
 # (in a workspace: what's there, one of which tools has to be used; others of the workspace's may be too, and nothing else)
 CSV = 'month,sales\nJan,120\nFeb,150\nMar,90\nApr,210\n'

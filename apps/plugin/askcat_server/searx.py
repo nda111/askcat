@@ -38,6 +38,8 @@ MOST, ROOM = 500_000_000, 400_000_000   # (bytes unpacked, at most; free on the 
 WAITS = (1, 2, 5, 15, 60, 300)          # (seconds before it's started again, longer each time it ends soon)
 START = 60.0                            # (seconds it may take to answer)
 # (the engines that answered when this was made, and others an admin may try. SearXNG's own names)
+# (Wikipedia's engine won't register without a contact address: askcat's public page, never anyone's own)
+CONTACT = 'https://github.com/nda111/askcat'
 ENGINES = {'google cse': True, 'bing': True, 'naver': True, 'duckduckgo': True, 'wikipedia': True, 'qwant': False, 'yahoo': False, 'mojeek': False, 'brave': False, 'startpage': False}
 
 
@@ -215,7 +217,7 @@ class Searx:
             secret = json.loads(at.read_text())['server']['secret_key']
         except (OSError, ValueError, KeyError, TypeError):
             secret = secrets.token_hex(32)
-        _write(at, json.dumps({'use_default_settings': {'engines': {'keep_only': chosen}}, 'general': {'instance_name': 'askcat', 'enable_metrics': False}, 'search': {'formats': ['html', 'json'], 'autocomplete': '', 'safe_search': 1},
+        _write(at, json.dumps({'use_default_settings': {'engines': {'keep_only': chosen}}, 'general': {'instance_name': 'askcat', 'enable_metrics': False, 'contact_url': CONTACT}, 'search': {'formats': ['html', 'json'], 'autocomplete': '', 'safe_search': 1},
                                'server': {'bind_address': '127.0.0.1', 'port': 8888, 'secret_key': secret, 'limiter': False, 'image_proxy': False, 'public_instance': False}, 'engines': [{'name': k, 'disabled': False} for k in chosen]}))
 
     # ---------- running ----------

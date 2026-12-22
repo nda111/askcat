@@ -60,7 +60,7 @@ export function CodeServer({ accounts, onChange }: { accounts: AdminView['accoun
                   {s.gpu && <label className="flex items-center gap-2 text-xs"><Checkbox checked={!!a.gpu} disabled={!a.run} onCheckedChange={(c) => give(a.id, { gpu: !!c })} />{t('codeGpu')}</label>}
                 </div>
               ))}
-              {s.gpu && <p className="text-muted-foreground text-xs break-keep">{t('codeGpuText')}</p>}
+              {s.gpu && v.gpu && <p id="code-gpu" className="text-muted-foreground text-xs break-keep">{t(v.gpu.floor ? 'codeGpuText' : 'codeGpuTextAny', { floor: String(v.gpu.floor), wait: String(v.gpu.wait) })} {v.gpu.memory ? (v.gpu.memory.cards && v.gpu.memory.cards.length > 1 ? t('codeGpusNow', { list: v.gpu.memory.cards.map((c) => t('codeGpuOne', { n: String(c.index), free: String(Math.round(c.free / 2 ** 20)), total: String(Math.round(c.total / 2 ** 20)) })).join('; ') }) : t('codeGpuNow', { free: String(Math.round(v.gpu.memory.free / 2 ** 20)), total: String(Math.round(v.gpu.memory.total / 2 ** 20)), how: v.gpu.memory.how === 'nvml' ? 'NVML' : 'nvidia-smi' })) : t('codeGpuUnread')}{v.gpu.most && v.gpu.most > 1 ? ` ${t('codeGpuMost', { n: String(v.gpu.most) })}` : ''}</p>}
             </fieldset>
           </>
         )}

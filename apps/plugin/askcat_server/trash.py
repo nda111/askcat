@@ -53,6 +53,9 @@ def chats_of(db, uid: int, sure: bool = False) -> dict:
                     rec[f] = c[f]
             if k == 'chat' and isinstance(c.get('mode'), str):
                 rec['mode'] = c['mode']
+            for f in ('think', 'web', 'from', 'branchOf'):  # (what an export takes along: exporter.py)
+                if c.get(f) is not None:
+                    rec[f] = c[f]
             if c.get('named'):
                 rec['named'] = True
         elif k == 'autoname' and cid in data:
@@ -72,6 +75,12 @@ def chats_of(db, uid: int, sure: bool = False) -> dict:
             data.pop(cid, None)
         elif k == 'place' and cid in data:
             data[cid]['parent'] = c.get('parent')
+            if isinstance(c.get('rank'), (int, float)):
+                data[cid]['rank'] = c['rank']
+        elif k == 'fav' and cid in data:
+            data[cid]['fav'] = bool(c.get('fav'))
+        elif k == 'followups' and c.get('chat') in data and c.get('turn') not in data[c['chat']].get('cut', []):
+            data[c['chat']]['followups'] = {'turn': c.get('turn'), 'items': c.get('items')}
         elif k == 'trash' and cid in data:
             if c.get('at'):
                 data[cid]['trashed'] = c['at']
