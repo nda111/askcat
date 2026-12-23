@@ -371,10 +371,5 @@ def _first_words(text: str) -> str:
 
 def _op(core, uid: int, oid: str, body: dict):
     """A change to the account's chats, kept once (by its id), numbered after the rest, every browser told"""
-    db = core.db
-    with db.lock:
-        if db.one('select 1 from sync_ops where user_id = ? and app = ? and op_id = ?', uid, trash.APP, oid[:64]):
-            return
-        db.run('insert into sync_ops (user_id, app, seq, op_id, device, at, body) values (?, ?, ?, ?, ?, ?, ?)',
-               uid, trash.APP, core.sync_head(uid, trash.APP) + 1, oid[:64], 'askcat-server', time.time(), json.dumps(body, separators=(',', ':')))
-    core.notify([uid], 'head', {'app': trash.APP, 'head': core.sync_head(uid, trash.APP)})
+    from .apptools import sync_put
+    sync_put(core, uid, body, id=oid[:64])

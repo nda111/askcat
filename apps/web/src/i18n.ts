@@ -2,11 +2,19 @@ import { changeSmoothly } from '@corecat/ui/lib/smoothly'
 import { useSyncExternalStore } from 'react'
 import { memoryText } from './memoryText'
 import { serversText } from './serversText'
+import { tokensText } from './tokensText'
+import { appsText } from './appsText'
+import { skillsText } from './skillsText'
+import { mcpText } from './mcpText'
 
 // askcat's text. English is the source: Korean has the same keys (checked by the types).
 const en = {
   ...memoryText.en,
   ...serversText.en,
+  ...tokensText.en,
+  ...appsText.en,
+  ...skillsText.en,
+  ...mcpText.en,
   newChat: 'New chat',
   chats: 'Chats',
   noChats: 'No chats yet.',
@@ -35,6 +43,12 @@ const en = {
   askAgain: 'Try again',
   unreadStart: 'The earliest part of this chat is too long to be read any more.',
   clippedAsk: 'The question is longer than the model can read at once: a part in its middle was left out.',
+  summedStart: 'This chat is long: its early part is read as a summary.',
+  summaryRead: 'Read the summary',
+  summaryTitle: 'Summary of the early part',
+  summaryAbout: 'Written on your server by the chat\'s model, in place of the first {n} exchanges.',
+  summaryGone: 'This summary isn\'t kept any more.',
+  summarising: 'Summarising the early part of the chat…',
   aheadOfYou: 'Waiting: {n} ahead of you',
   yoursFirst: 'Waiting: your other answer comes first',
   tooManyWaiting: 'Too many of your answers are waiting already. Ask again once one has finished.',
@@ -426,6 +440,9 @@ const en = {
   planAdminEnv: 'Set by ASKCAT_CHATGPT_SIGNIN on this server.',
   defaultForAll: 'The model a new chat starts with, for everyone',
   defaultAuto: 'The one that takes the most (pictures, audio)',
+  embedModel: 'The embedding model for requests that name none',
+  embedModelAuto: 'The first of the server’s own',
+  embedModelHint: 'For /api/askcat/v1/embeddings and your other apps (pdfcat’s search, say). Embedding models never answer in chats.',
   deletedOne: 'Deleted.',
   trash: 'Trash',
   trashText: 'Chats moved to the trash are kept 30 days, then deleted permanently, with the files askcat kept for them.',
@@ -657,6 +674,10 @@ export type TextKey = keyof Texts
 const ko: Texts = {
   ...memoryText.ko,
   ...serversText.ko,
+  ...tokensText.ko,
+  ...appsText.ko,
+  ...skillsText.ko,
+  ...mcpText.ko,
   newChat: '새 채팅',
   chats: '채팅',
   noChats: '아직 채팅이 없어요.',
@@ -685,6 +706,12 @@ const ko: Texts = {
   askAgain: '다시 시도',
   unreadStart: '채팅이 길어서 맨 앞부분은 모델이 더 이상 읽지 않아요.',
   clippedAsk: '질문이 모델이 한 번에 읽을 수 있는 길이를 넘어서 가운데 일부를 뺐어요.',
+  summedStart: '채팅이 길어서 앞부분은 요약으로 읽어요.',
+  summaryRead: '요약 보기',
+  summaryTitle: '앞부분 요약',
+  summaryAbout: '처음 {n}번의 주고받은 대화 대신, 채팅의 모델이 내 서버에서 쓴 요약이에요.',
+  summaryGone: '이 요약은 더 이상 남아 있지 않아요.',
+  summarising: '채팅 앞부분을 요약하는 중…',
   aheadOfYou: '앞에 {n}명이 있어요',
   yoursFirst: '내 다른 답을 먼저 쓰고 있어요',
   tooManyWaiting: '기다리는 답이 이미 너무 많아요. 하나가 끝나면 다시 물어보세요.',
@@ -1072,6 +1099,9 @@ const ko: Texts = {
   planAdminEnv: '이 서버의 ASKCAT_CHATGPT_SIGNIN으로 정해져 있어요.',
   defaultForAll: '모두의 새 채팅이 시작하는 모델',
   defaultAuto: '가장 많이 받는 모델 (그림, 소리)',
+  embedModel: '모델을 정하지 않은 요청의 임베딩 모델',
+  embedModelAuto: '서버 모델 가운데 첫 번째',
+  embedModelHint: '/api/askcat/v1/embeddings와 다른 앱(pdfcat의 검색 등)이 씁니다. 임베딩 모델은 채팅에서 답하지 않습니다.',
   deletedOne: '삭제했어요.',
   trash: '휴지통',
   trashText: '휴지통으로 옮긴 채팅은 30일 동안 보관한 뒤, askcat이 보관한 파일과 함께 완전히 삭제합니다.',

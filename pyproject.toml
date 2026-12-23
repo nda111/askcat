@@ -13,6 +13,7 @@ dev = [
     "httpx>=0.28,<1",
     "corecat-server>=1.8,<2",
     "askcat-server",
+    "askcat-mcp",
 ]
 
 [tool.uv]
@@ -22,3 +23,4 @@ package = false
 [tool.uv.sources]
 corecat-server = { url = "https://github.com/nda111/corecat/releases/download/v1.8.0/corecat_server-1.8.0-py3-none-any.whl" }
 askcat-server = { path = "apps/plugin", editable = true }
+askcat-mcp = { path = "apps/mcp", editable = true }

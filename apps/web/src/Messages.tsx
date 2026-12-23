@@ -13,7 +13,8 @@ import { Popover } from 'radix-ui'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { toast } from 'sonner'
 import { isImageModel } from './api'
-import { branchFrom, chatsNow, editTurn, undoThis, useBusy, useTemp, type Turn } from './chats'
+import { branchFrom, chatsNow, editTurn, summaryOf, undoThis, useBusy, useTemp, type Turn } from './chats'
+import type { Summary } from './api'
 import { FileChip } from './FileChip'
 import { SaidList } from './Permits'
 import { mendFigure } from './chats'
@@ -156,6 +157,30 @@ function InfoCard({ turn }: { turn: Turn }) {
   )
 }
 
+// ---------- a long chat: its early part read as a summary, which can be read ----------
+function SummaryNote({ turn }: { turn: Turn }) {
+  const [open, setOpen] = useState(false), [got, setGot] = useState<Summary | null | undefined>(undefined)
+  useEffect(() => { if (open && got === undefined) void summaryOf(turn).then(setGot) }, [open, got, turn])
+  return (
+    <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" data-summed={turn.summed}>
+      <span>{t('summedStart')}</span>
+      <Popover.Root open={open} onOpenChange={setOpen}>
+        <Popover.Trigger asChild><Button size="xs" variant="outline" aria-expanded={open} data-summary-open="">{t('summaryRead')}</Button></Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content side="top" align="start" sideOffset={6} collisionPadding={8} data-summary="" aria-label={t('summaryTitle')}
+            className="bg-popover text-popover-foreground data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 z-50 flex max-h-[min(28rem,70vh)] w-[min(32rem,calc(100vw-2rem))] flex-col gap-2 overflow-y-auto rounded-md border px-4 py-3 text-sm shadow-md outline-none">
+            <p className="font-medium">{t('summaryTitle')}</p>
+            <p className="text-muted-foreground text-xs break-keep">{t('summaryAbout', { n: String(turn.summed) })}</p>
+            {got === undefined ? <p className="text-muted-foreground animate-pulse">…</p>
+              : got ? <div className="leading-relaxed break-words whitespace-pre-wrap select-text" data-summary-text="">{got.text}</div>
+              : <p className="text-muted-foreground" data-summary-gone="">{t('summaryGone')}</p>}
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    </div>
+  )
+}
+
 // ---------- the rows ----------
 export const Answer = memo(function Answer({ turn, writing, fresh, late, onContinue, onAgain }: { /** asks one that was lost again */ onAgain?: (id: string) => void; turn: Turn; /** (the chat's last) carries on one cut off */ onContinue?: (id: string) => void; writing: boolean; fresh: boolean; /** far up a long chat: its plain words till it's near sight */ late: boolean }) {
   drawn(turn.id)
@@ -181,11 +206,12 @@ export const Answer = memo(function Answer({ turn, writing, fresh, late, onConti
       {!writing && !!turn.said?.length && <SaidList said={turn.said} />}
       {turn.instead && <p className="text-muted-foreground text-[0.87em] break-keep" data-instead={turn.instead.kind}>{t(turn.instead.kind === 'hear' ? 'insteadHear' : 'insteadSee', { name: modelName(turn.model ?? ''), of: modelName(turn.instead.of) })}</p>}
       {turn.files?.filter((f) => !among.has(f.node)).map((f) => <FileChip key={f.node} f={f} big model={turn.model} />)}
+      {writing && turn.summarising && !turn.content && <p className="text-muted-foreground animate-pulse" role="status" data-summarising="">{t('summarising')}</p>}
       {writing && turn.waiting && !turn.content && !turn.thought && <p className="text-muted-foreground" role="status" data-ahead={turn.waiting.people || 'mine'}>{turn.waiting.people ? t('aheadOfYou', { n: String(turn.waiting.people) }) : t('yoursFirst')}</p>}
       {picture && !turn.waiting && !turn.files?.length && <Drawing />}
       {turn.content
         ? rich ? <Markdown text={turn.content} writing={writing} sources={turn.web?.sources} shows={shows} className="answer flex flex-col gap-3 leading-relaxed break-words select-text" /> : <div className="answer leading-relaxed break-words whitespace-pre-wrap" data-plain="">{wordsOf(turn.content)}</div>
-        : writing && !picture && !turn.waiting && (!turn.thought || !!turn.web?.steps.length) && !turn.web?.steps.some((x) => x.state === 'on') && !turn.work?.steps.some((x) => x.state === 'on') && !turn.files?.length && !turn.doing?.length && <p className="text-muted-foreground animate-pulse" data-waiting={slow ? 'loading' : 'thinking'}>{slow ? t('loadingModel') : t('thinking')}</p>}
+        : writing && !picture && !turn.waiting && !turn.summarising && (!turn.thought || !!turn.web?.steps.length) && !turn.web?.steps.some((x) => x.state === 'on') && !turn.work?.steps.some((x) => x.state === 'on') && !turn.files?.length && !turn.doing?.length && <p className="text-muted-foreground animate-pulse" data-waiting={slow ? 'loading' : 'thinking'}>{slow ? t('loadingModel') : t('thinking')}</p>}
       {writing && turn.doing?.map((d) => <Drawing key={d.what} by={d.by} change={d.what === 'change'} />)}
       {!!turn.missing?.length && <p className="text-muted-foreground text-[0.87em] break-keep" data-missing="">{t('importMissing', { names: turn.missing.join(', ') })}</p>}
       {turn.undrawn && <p className="text-destructive text-[0.9em] break-keep" role="alert" data-undrawn="">{turn.undrawn.startsWith('the server\'s GPU has no room') ? t('noRoomPicture') : t('undrawn', { why: turn.undrawn })}</p>}
@@ -214,7 +240,8 @@ export const Answer = memo(function Answer({ turn, writing, fresh, late, onConti
           {onContinue && <Button size="xs" variant="outline" data-continue="" onClick={() => onContinue(turn.id)}>{t(turn.content ? 'carryOn' : 'askAgain')}</Button>}
         </p>
       )}
-      {!writing && (!!turn.unread || turn.clipped) && <p className="text-muted-foreground text-xs" data-unread="">{t(turn.unread ? 'unreadStart' : 'clippedAsk')}</p>}
+      {!writing && !!turn.summed && <SummaryNote turn={turn} />}
+      {!writing && ((!!turn.unread && !turn.summed) || turn.clipped) && <p className="text-muted-foreground text-xs" data-unread="">{t(turn.unread && !turn.summed ? 'unreadStart' : 'clippedAsk')}</p>}
       {turn.repeating && <p className="text-muted-foreground text-[0.9em]" data-repeating="">{t('repeating')}</p>}
       {!writing && <MemoryNote turn={turn.id} />}
       {!writing && (turn.content || turn.files?.length) && (

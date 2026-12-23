@@ -14,7 +14,7 @@
     "@corecat/client": "https://github.com/nda111/corecat/releases/download/v1.8.0/corecat-client-1.8.0.tgz",
     "@corecat/ui": "https://github.com/nda111/corecat/releases/download/v1.8.0/corecat-ui-1.8.0.tgz",
     "cn": "^0.5.2",
-    "katex": "^0.16.47",
+    "katex": "^0.19.1",
     "lucide-react": "^1.88.0",
     "motion": "^15.0.1",
     "plotly.js-gl3d-dist-min": "^4.3.1",

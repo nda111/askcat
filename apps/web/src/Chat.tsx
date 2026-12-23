@@ -1,6 +1,6 @@
 // The chat view: the title bar, as wide as all of it whatever opens below (the open chat's name, renamed in place; a shadow once the chat is scrolled under it; what opens the panel:
 // finding in the chat, its milestones; a temporary chat); its conversation, or, none open, a greeting (one cross-fading into another); and the message box.
-import { ImportMark } from './Import'
+import { FromMark } from './Apps'
 import { Button } from '@corecat/ui/components/button'
 import { ChangingText } from '@corecat/ui/components/changing-text'
 import { Loading } from '@corecat/ui/components/loading'
@@ -11,7 +11,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { cn } from 'cn'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Level } from './api'
-import { levelOf, openBefore, renameChat, setChatModel, setMode, setThink, setWeb, setWork, useChats, type Imported } from './chats'
+import { levelOf, openBefore, renameChat, setApps, setChatModel, setLevel, setMcp, setMode, setSkills, setThink, setWeb, setWork, useChats, type AskedFrom, type Imported } from './chats'
 import { Composer, type ComposerHandle } from './Composer'
 import { Conversation } from './Conversation'
 import { openFind, openSearch, setPanel, usePanel } from './find'
@@ -30,7 +30,7 @@ import { useTextSize } from './textSize'
 
 /** The chat's name at the top: pressed, a field fades in in its place; renamed, it changes letter by letter; another chat's, or the name
  *  the light model gives it, fades in over it */
-function Title({ id, title, auto, from }: { id: string; title: string; auto?: string; from?: Imported }) {
+function Title({ id, title, auto, from }: { id: string; title: string; auto?: string; from?: Imported | AskedFrom }) {
   const [naming, setNaming] = useState<string | null>(null)
   return (
     <div className="relative flex h-8 min-w-0 items-center">
@@ -48,7 +48,7 @@ function Title({ id, title, auto, from }: { id: string; title: string; auto?: st
           </motion.button>
         )}
       </AnimatePresence>
-      {from && <ImportMark from={from} />}
+      {from && <FromMark from={from} />}
     </div>
   )
 }
@@ -140,7 +140,11 @@ export function ChatView({ compact, onMenu }: { compact: boolean; onMenu: () => 
       </div>
       <Composer ref={box} chat={chat} at={c.open} stop={stop} model={usable} onModel={(to) => { if (chat) setChatModel(chat.id, to); else setModel(to) }}
         think={chat ? levelOf(chat.think) : thinkNew} onThink={(to) => { if (chat) setThink(chat.id, to); else setThinkNew(to) }} web={(chat ? chat.web : c.webNew) ?? 'auto'} onWeb={(to) => setWeb(chat?.id ?? null, to)}
-        mode={chat ? chat.mode ?? 'read' : c.modeNew ?? m.mode} onMode={(to) => setMode(chat?.id ?? null, to)} work={inTemp || (!chat && c.tempNew) ? undefined : chat ? !!chat.work : c.workNew} onWork={(to) => setWork(chat?.id ?? null, to)} />
+        mode={chat ? chat.mode ?? 'read' : c.modeNew ?? m.mode} onMode={(to) => setMode(chat?.id ?? null, to)} work={inTemp || (!chat && c.tempNew) ? undefined : chat ? !!chat.work : c.workNew} onWork={(to) => setWork(chat?.id ?? null, to)}
+        apps={chat ? chat.apps ?? [] : c.appsNew} reads={chat ? chat.reads ?? [] : c.readsNew} onApps={(to) => setApps(chat?.id ?? null, to)}
+        appLevels={chat ? chat.levels ?? {} : c.levelsNew} onLevel={(app, to) => setLevel(chat?.id ?? null, app, to)}
+        mcp={chat ? chat.mcp ?? {} : c.mcpNew} onMcp={(to) => setMcp(chat?.id ?? null, to)}
+        skills={chat ? chat.skills ?? [] : c.skillsNew} onSkills={(to) => setSkills(chat?.id ?? null, to)} />
       </div>
       <ChatPanel chat={chat} panel={chat ? panel : null} onClose={shut} sheet={compact} width={width} onWidth={setOwn} onResizing={setResizing} />
       </div>

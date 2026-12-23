@@ -1,0 +1,35 @@
+# askcat: the terminal app of askcat (a screen over the askcat server's chat API; no agent of its own), and `askcat code`, which starts
+# OpenCode set up with the server's endpoint and askcat-mcp. Its version is the repository's (root package.json), put in by build.rs.
+[package]
+name = "askcat"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "askcat in the terminal: chat with your CSW Studio server's models"
+repository = "https://github.com/nda111/askcat"
+publish = false
+
+[[bin]]
+name = "askcat"
+path = "src/main.rs"
+
+[dependencies]
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+serde_json = "1"
+sha2 = "0.10"
+getrandom = "0.2"
+rpassword = "7"
+ctrlc = "3"
+# (the screen: ratatui over crossterm, Markdown read by pulldown-cmark, code coloured by syntect, its colours the terminal's own 16)
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
+crossterm = "0.29"
+pulldown-cmark = { version = "0.13", default-features = false }
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "parsing", "regex-fancy"] }
+unicode-width = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

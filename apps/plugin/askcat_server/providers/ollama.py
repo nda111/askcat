@@ -97,6 +97,22 @@ class Ollama(OpenAI):
         super().__init__(base, key, client, label)
         self.ctx = ctx
 
+    async def embed(self, model: str, texts: list[str]) -> tuple[list[list[float]], int]:
+        """Ollama's own /api/embed (a model it has; never pulled here: Ollama doesn't pull for /api/embed)"""
+        at, self.base = self.base, self.base.removesuffix('/v1')
+        try:
+            r = await self._send('POST', '/api/embed', json={'model': model, 'input': texts, 'truncate': True})
+        finally:
+            self.base = at
+        try:
+            said = r.json()
+            vectors = [[float(x) for x in v] for v in said['embeddings']]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise ProviderError(502, f'{self.label} gave no embeddings') from None
+        if len(vectors) != len(texts):
+            raise ProviderError(502, f'{self.label} gave {len(vectors)} embeddings for {len(texts)} texts')
+        return vectors, int(said.get('prompt_eval_count') or 0)
+
     async def stream(self, req: dict):
         body = translate(req, await self.ctx(req['model']))
         at, self.base = self.base, self.base.removesuffix('/v1')

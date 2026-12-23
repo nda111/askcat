@@ -10,8 +10,8 @@ import { ArrowUp, AudioLines, ChevronDown, Eye, FileText, ImageIcon, LibraryBig,
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import { toast } from 'sonner'
-import { isImageModel, madeFile, PRESETS, type Level, type Model, type Source, type Stop, type Mode, type WebMode } from './api'
-import { boxHas, chatsNow, draw, holdFiles, send, takeBack, type Chat } from './chats'
+import { isImageModel, madeFile, PRESETS, type AppLevel, type Level, type Model, type Source, type Stop, type Mode, type WebMode } from './api'
+import { boxHas, chatsNow, draw, holdFiles, send, takeBack, type Chat, type McpOn } from './chats'
 import { FileChip } from './FileChip'
 import { ModePicker } from './Permits'
 import { files as storage, idOf, useKnown, type Attached } from './files'
@@ -21,8 +21,10 @@ import { usePhone } from './compact'
 import { WebPicker } from './WebSteps'
 import { focusLost, toBox, useMenuFocus } from './menuFocus'
 import { WorkSwitch } from './Work'
+import { AppsPicker } from './Apps'
+import { SkillsPicker } from './Skills'
 import { LEVEL_WORD, LevelCover, Reasoning, type Grab } from './Reasoning'
-import { canTake, isPlan, modelName, modelOf, parts, PLAN, suited, unreachable, useModels, useOnline } from './models'
+import { canTake, isPlan, isServers, modelName, modelOf, parts, PLAN, suited, unreachable, useModels, useOnline } from './models'
 import { openSettings } from './ui'
 import { PlanLine } from './ChatGPTPlan'
 
@@ -95,8 +97,8 @@ function textWidth(word: string) {
 }
 
 export type ComposerHandle = { /** a question about these words */ quote: (words: string) => void; /** asked as it is */ send: (words: string) => void }
-type Props = { ref: Ref<ComposerHandle>; chat: Chat | null; /** the chat gone to (one moved to the trash as it's shown still is it: the focus stays in the list, for Ctrl+Z) */ at: string | null; /** stops the answer being written (none is: undefined) */ stop?: Stop; model: string; onModel: (id: string) => void; think: Level | false; onThink: (to: Level | false) => void; web: WebMode; onWeb: (to: WebMode) => void; /** how far the model may act by itself */ mode: Mode; onMode: (to: Mode) => void; /** whether the chat has a workspace (undefined: a temporary one has none) */ work: boolean | undefined; onWork: (to: boolean) => void }
-export function Composer({ ref, chat, at, stop, model: usable, onModel, think, onThink, web, onWeb, mode, onMode, work, onWork }: Props) {
+type Props = { ref: Ref<ComposerHandle>; chat: Chat | null; /** the chat gone to (one moved to the trash as it's shown still is it: the focus stays in the list, for Ctrl+Z) */ at: string | null; /** stops the answer being written (none is: undefined) */ stop?: Stop; model: string; onModel: (id: string) => void; think: Level | false; onThink: (to: Level | false) => void; web: WebMode; onWeb: (to: WebMode) => void; /** how far the model may act by itself */ mode: Mode; onMode: (to: Mode) => void; /** whether the chat has a workspace (undefined: a temporary one has none) */ work: boolean | undefined; onWork: (to: boolean) => void; /** the other apps whose tools the chat may use; those only read from */ apps: string[]; reads: string[]; onApps: (to: string[]) => void; /** each app's Read only or All, as set in the chat */ appLevels: Record<string, AppLevel>; onLevel: (app: string, to: AppLevel) => void; /** the outside MCP servers it has on (a list of their own in the Apps menu) */ mcp: McpOn; onMcp: (to: McpOn) => void; /** the skills it has on (null: a new chat's, as Settings says) */ skills: string[] | null; onSkills: (to: string[]) => void }
+export function Composer({ ref, chat, at, stop, model: usable, onModel, think, onThink, web, onWeb, mode, onMode, work, onWork, apps, reads, onApps, appLevels, onLevel, mcp, onMcp, skills, onSkills }: Props) {
   const m = useModels(), field = useRef<HTMLTextAreaElement>(null), phone = usePhone()
   // (no room for the reasoning's pill of four beside the rest of the row: the phone's way, in a window too)
   const row = useRef<HTMLDivElement>(null), [small, setSmall] = useState(false), [wide, setWide] = useState(1e4), tight = phone || small
@@ -232,6 +234,8 @@ export function Composer({ ref, chat, at, stop, model: usable, onModel, think, o
             )}
           </AnimatePresence>
           {m.web && !drawing && <WebPicker value={web} onChange={onWeb} unable={!!modelOf(m, usable)?.no_tools} />}
+          {!drawing && !modelOf(m, usable)?.no_tools && !noFiles && <AppsPicker on={apps} reads={reads} onChange={onApps} levels={appLevels} local={isServers(usable)} onLevel={onLevel} mcp={mcp} onMcp={onMcp} />}
+          {!drawing && !modelOf(m, usable)?.no_tools && <SkillsPicker on={skills} onChange={onSkills} />}
           {!drawing && !tucked && <WorkSwitch on={!!work} onChange={onWork} unable={workNo} />}
           {(m.web || work) && !drawing && <ModePicker workspace={tucked && !workNo ? { on: !!work, onChange: onWork } : undefined} value={mode} allowed={chat?.allowed ?? []} onChange={onMode} onTakeBack={(x) => chat && takeBack(chat.id, x)} unable={!!modelOf(m, usable)?.no_tools} />}
           <ModelPicker value={usable} slim={slim} onChange={onModel} />

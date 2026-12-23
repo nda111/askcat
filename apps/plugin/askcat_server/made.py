@@ -38,8 +38,10 @@ AT_ONCE = 5.0      # (seconds: what's written as a file is made, its maker's gra
 
 
 # ---------- what corecat knows: each read in one place (should it come to tell it another way) ----------
-KNOWN = ('1.8.', '1.9.')  # (the corecats these reads, and what they're taken to mean, were gone through with: 13_dev21_corecat_answers.md. 1.9: its storage the same as 1.8.0's, file for file; its
-#  database adds only that an account's number is never given again)
+KNOWN = ('1.8.', '1.9.', '1.10.', '1.11.')  # (the corecats these reads, and what they're taken to mean, were gone through with: 13_dev21_corecat_answers.md. 1.9: its storage the same as 1.8.0's, file for file; its
+#  database adds only that an account's number is never given again. 1.10.0-dev.1: storage/ and db.py the same as 1.9's, file for file; it adds
+#  tools.py, routes/ask.py and core.sync_read/sync_put, which only read the store through Lent and write sync_ops. 1.11.0-dev.1: storage/ the same
+#  as 1.10.0-dev.2's, file for file; db.py adds only the table mail_via (made beside the numbered versions), which askcat doesn't read)
 READS = {'store_nodes': 'id account space parent kind name name_locked object made changed trashed', 'store_objects': 'id sha256 locked', 'store_grants': 'node app mode picked at',
          'store_uses': 'node app ref gone', 'store_alias': 'old new', 'store_versions': 'node', 'store_stars': 'node', 'store_shares': 'node', 'store_links': 'node'}
 

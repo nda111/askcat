@@ -5,7 +5,8 @@
   account), and other OpenAI-compatible servers the admin adds: every account may use the models the admin allows (all of them until
   the admin picks). Getting models (Ollama's pull) is the admin's, later.
 - One way to ask, OpenAI's Chat Completions (/api/askcat/v1/chat/completions, streamed or not; /v1/models), for askcat-web and for
-  agents (Goose, OpenCode, Codex CLI) with a token the account makes for them (/api/askcat/tokens). A model is `<source>/<model>`: the
+  agents (Goose, OpenCode, Codex CLI) with a token the account makes for them (/api/askcat/tokens); for agents that take only OpenAI's
+  Responses API (Codex), /v1/responses, translated to it (responses.py). A model is `<source>/<model>`: the
   account's provider by its name, else the server's source by its.
 - The admin: askcat on or off per account, how many requests a minute, the server's sources and which of their models.
 
@@ -13,6 +14,7 @@ It carries askcat's pages too (web/, put in the wheel by hatch_build.py), for a 
 import asyncio
 import base64
 import contextlib
+import contextvars
 import json
 import sys
 import os
@@ -32,12 +34,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from corecat import App, auth
 
-from . import accounts, attach, chatfile, chatgpt, edit, exporter, importer, gate, gpu, identity, keys, library, made, memory, net, perm, searx, shown as shows, suits, tools, web, window, workspace
+from . import accounts, agents, apptools, attach, chatfile, chatgpt, edit, exporter, importer, gate, gpu, identity, keys, library, made, mcpbox, mcpout, memory, net, outside, perm, responses, searx, shown as shows, suits, summary, tools, web, window, workspace
 from .providers.anthropic import Anthropic
 from .providers.base import ProviderError, chunk, collect, error_of, new_id, no_room
 from .providers.ollama import Ollama, TooLong
 from .providers.openai import OpenAI
 from . import groups
+from . import skill_import, skills
 
 KINDS = {'openai': OpenAI, 'anthropic': Anthropic}
 DEFAULT_BASE = {'openai': 'https://api.openai.com/v1', 'anthropic': 'https://api.anthropic.com'}
@@ -65,7 +68,7 @@ def _web():
 
 
 app = App(name='askcat', version=_version(), corecat='>=1.8,<2', web=_web(), repo='nda111/askcat', sync=True, picks=True,
-          color=('#6495ed', '#8fb0f3'))
+          color=('#6495ed', '#8fb0f3'), caps=('embed',), **apptools.provides())
 
 app.schema('''
 create table if not exists askcat_providers (
@@ -126,6 +129,19 @@ app.schema(chatgpt.SCHEMA)
 app.schema(groups.SCHEMA)
 # (1.0.0-dev.32: where a memory brought by an import came from)
 app.schema(memory.CAME)
+# (1.0.0-dev.33: a long chat's older part, summarised for the server's own models, kept with the chat)
+app.schema(summary.SCHEMA)
+# (1.0.0-dev.33: what each agent's token may do)
+app.schema(agents.SCHEMA)
+# (step 2: which apps' tools each account may use, by the admin)
+app.schema(apptools.SCHEMA)
+# (task 40: the apps' tools each chat's last question had on, for the next to be told of a change)
+app.schema(apptools.CHAT_TOOLS)
+# (task 41: where each imported skill came from, and whether new chats have the skills on)
+app.schema(skills.SCHEMA)
+# (1.0.0-dev.36: each account's outside MCP servers, their headers wrapped as its keys are: after every step dev.34 and dev.35 had)
+app.schema(mcpout.SCHEMA)
+mcpout.sandbox_of = lambda: (workspace.box(app.core), workspace.limits_of(_db()))  # (where MCP servers that are programs run: mcpbox.py)
 
 
 # ---------- who asks, and with what ----------
@@ -199,7 +215,9 @@ def _let_go(uid: int):
             d.pop(k, None)
     _recent.pop(uid, None)
     light.forget(uid)
+    apptools.forget_temp(uid)
     memory.forget(_db(), uid)
+    summary.forget(uid)
     if getattr(app.core, 'store', None):
         threading.Thread(target=workspace.gone, args=(app.core,), daemon=True).start()  # (its installed packages)
 
@@ -419,7 +437,21 @@ async def _source_models(src, timeout=3.0) -> list[dict] | None:
     if _kind(src) == 'ollama':
         caps = await asyncio.gather(*(_ollama_caps(m['id'], _base(src)) for m in got))
         got = [{**m, **({'vision': True} if 'vision' in c else {}), **({'caps': c} if c else {}), **({'no_tools': True} if c and 'tools' not in c else {}), **(modalities('ollama', m, c) if c else {})} for m, c in zip(got, caps)]
-    return got
+    return [{**m, 'embedding': True} if embeds(m) else m for m in got]
+
+
+# Models that embed (turn text into vectors: /v1/embeddings) rather than chat: what Ollama says of it (capabilities: embedding, no completion),
+# or what the service says it makes (OpenRouter's output_modalities), else its name. Listed in /v1/models marked `embedding`, never a chat's
+EMBEDS = re.compile(r'(?i)(embed|(^|[-_/:.])(bge|e5|gte|minilm|mxbai|arctic-embed|granite-embedding)([-_.:]|$))')
+
+
+def embeds(m: dict) -> bool:
+    caps = m.get('caps')
+    if caps:
+        return 'embedding' in caps and 'completion' not in caps
+    if isinstance(m.get('output'), list) and 'embeddings' in m['output']:
+        return True
+    return bool(EMBEDS.search(str(m.get('id') or '')))
 
 
 # A provider an account added that couldn't be reached (a network error, its name not found, no answer in time): its models as last
@@ -929,7 +961,7 @@ def _default_model(sources) -> str | None:
     server's own that takes pictures and sound (gemma4:e4b, say); else the first that sees pictures; else the first. Never the light
     model by itself (it's for small jobs), unless there's no other"""
     mine = [(f"{src['name']}/{m['id']}", set(m.get('input') or (['image'] if m.get('vision') else [])))
-            for src in sources if not src.get('image') for m in src['models']]
+            for src in sources if not src.get('image') for m in src['models'] if not embeds(m)]
     chosen = _db().setting('askcat_default_model')
     if chosen and any(x == chosen for x, _ in mine):
         return chosen
@@ -948,7 +980,7 @@ async def _suited(user, kind: str) -> str | None:
         return None if mine == 'off' else mine
     if kind == 'draw':
         return f'{LOCAL_IMAGES}/local' if (await local_images())['up'] else None
-    src = [{'name': s['name'], 'models': _allowed(s, await _source_models(s) or [])} for s in _db().q('select * from askcat_sources order by name')]
+    src = [{'name': s['name'], 'models': [m for m in _allowed(s, await _source_models(s) or []) if not embeds(m)]} for s in _db().q('select * from askcat_sources order by name')]
     return suits.by_itself(src, _default_model(src), kind)
 
 
@@ -970,6 +1002,10 @@ async def v1_models(user, request):
     secret, holder = _holder(request)
     now = int(time.time())
     jobs = []
+    # (the server's own sources and groups of them, with how each is asked: for their models' context window and the server's default model)
+    ours = {src['name']: _kind(src) for src in _db().q('select * from askcat_sources order by name')}
+    for g_ in groups.rows(_db(), None):
+        ours[g_['name']] = next((ours[m] for m in groups.members_of(g_) if m in ours), 'openai')
     for src in _db().q('select * from askcat_sources order by name'):
         async def one(src=src):
             return src['name'], _allowed(src, await _source_models(src) or [])
@@ -1028,15 +1064,34 @@ async def v1_models(user, request):
             return LOCAL_IMAGES, []
         return LOCAL_IMAGES, [{'id': 'local', 'name': st['model'] or 'Local pictures', 'image': True, 'input': ['text'], 'output': ['image'], **({'edits': True} if st['edits'] else {}), **({'picture_model': st['model']} if st['model'] else {})}]
     jobs.append(pictures())
-    data = []
-    for name, models in await asyncio.gather(*jobs):
-        data += [{'id': f"{name}/{m['id']}", 'object': 'model', 'created': now, 'owned_by': name, 'name': m['name'],
-                  **{k: m[k] for k in ('image', 'edits', 'picture_model', 'vision', 'caps', 'input', 'output', 'offline', 'no_tools', 'plan') if m.get(k)}} for m in models]
+    data, got = [], await asyncio.gather(*jobs)
+    default = _default_model([{'name': name, 'models': models} for name, models in got if name in ours])  # (as /server says it, for askcat-web)
+    for name, models in got:
+        for m in models:
+            window = await _window_of(name, m, ours)
+            data.append({'id': f"{name}/{m['id']}", 'object': 'model', 'created': now, 'owned_by': name, 'name': m['name'],
+                         **{k: m[k] for k in ('image', 'edits', 'picture_model', 'vision', 'caps', 'input', 'output', 'offline', 'no_tools', 'plan') if m.get(k)},
+                         **({'context_window': window} if window else {}), **({'default': True} if f"{name}/{m['id']}" == default else {}),
+                         **({'server': True} if _lane(f"{name}/{m['id']}") else {}),  # (`server`: one of the server's own, whose apps start as Read only: the terminal app's /apps)
+                         **({'embedding': True} if embeds(m) else {})})  # (it embeds: for /v1/embeddings, not a chat)
     return {'object': 'list', 'data': data}
 
 
-@app.route.post('/v1/chat/completions', max_body=MAX_BODY)
-async def v1_chat(user, body, request):
+async def _window_of(source: str, m: dict, ours: dict) -> int | None:
+    """A model's context window, as /v1/models says it (for agents that size what they send by it: Codex): a model of the server's own
+    Ollama (or another computer's, or a group of them), what askcat really has it read at once (context_of); another's, what its provider
+    says (providers' `context`), else not known (None)"""
+    if source == LOCAL_IMAGES or m.get('image'):
+        return None
+    if ours.get(source) == 'ollama':
+        return await context_of(m['id'])
+    n = m.get('context')
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+
+
+def _asked(user, body, request) -> tuple[str, asyncio.Queue, asyncio.Task]:
+    """A Chat Completions request put under way, the one path every way of asking from outside takes (the keys, the account's pace, the
+    model's lane and the GPU's turn, usage kept): (the model as named, the chunks as they come (then None, or a ProviderError), the task)"""
     rpm = _access(user)
     _pace(user, rpm)
     secret, holder = _holder(request)
@@ -1045,7 +1100,7 @@ async def v1_chat(user, body, request):
     model = body.get('model')
     provider, own_name = _resolve(user, model, secret, holder)
     req = {**body, 'model': own_name}
-    lane, began, usage, got, streams = _lane(model), time.monotonic(), None, asyncio.Queue(), bool(body.get('stream'))
+    lane, began, usage, got = _lane(model), time.monotonic(), None, asyncio.Queue()
 
     def begins():
         nonlocal began
@@ -1076,6 +1131,13 @@ async def v1_chat(user, body, request):
 
     fed = asyncio.create_task(feed())
     _under_way(user, fed)
+    return model, got, fed
+
+
+@app.route.post('/v1/chat/completions', max_body=MAX_BODY)
+async def v1_chat(user, body, request):
+    model, got, fed = _asked(user, body, request)
+    streams = bool(body.get('stream'))
 
     async def whole():
         """The answer in one piece"""
@@ -1144,6 +1206,197 @@ KEEP_ALIVE = 10.0  # (seconds)
 WAITS = object()
 
 
+# ---------- embeddings: OpenAI's /v1/embeddings, and the same for the server's other apps (the bus's `embed`) ----------
+# Any embedding model a source of the server's or an account's own provider has (Ollama's /api/embed, OpenAI's /embeddings), named as
+# chats name theirs (<source>/<model>); none named: the admin's default, else the first of the server's own. Never pulled. Limits a call:
+EMBED_TEXTS = 256  # (texts)
+EMBED_CHARS = 1_000_000  # (characters, all of them together)
+EMBED_TIMEOUT = 120.0
+EMBED_SETTING = 'askcat_embed_model'
+_loop: dict = {'main': None}  # (the server's own event loop, as last seen: where the bus's `embed` takes the model's turn)
+
+
+def embed_limits() -> dict:
+    return {'texts': EMBED_TEXTS, 'chars': EMBED_CHARS}
+
+
+def _embed_texts(given) -> list[str]:
+    """The texts asked: one, or a list of them, within the limits (ValueError: what's wrong, with the limits)"""
+    texts = [given] if isinstance(given, str) else given
+    says = f'a text or a list of 1 to {EMBED_TEXTS} texts, {EMBED_CHARS:,} characters in all'
+    if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
+        raise ValueError(f'input: {says}')
+    if len(texts) > EMBED_TEXTS:
+        raise ValueError(f'{len(texts)} texts: at most {EMBED_TEXTS} a call ({says})')
+    n = sum(len(t) for t in texts)
+    if n > EMBED_CHARS:
+        raise ValueError(f'{n:,} characters: at most {EMBED_CHARS:,} a call, all the texts together ({says})')
+    if not all(t.strip() for t in texts):
+        raise ValueError(f'an empty text has no embedding ({says})')
+    return texts
+
+
+async def _embed_model(model) -> str:
+    """The model named, else the admin's default embedding model, else the first of the server's own that embeds"""
+    if model is not None:
+        if not isinstance(model, str) or '/' not in model or len(model) > 200:
+            raise ValueError('model: <source>/<model>, one that embeds (/v1/models marks them `embedding`)')
+        return model
+    if chosen := _db().setting(EMBED_SETTING):
+        return chosen
+    for src in _db().q('select * from askcat_sources order by name'):
+        for m in _allowed(src, await _source_models(src) or []):
+            if m.get('embedding'):
+                return f"{src['name']}/{m['id']}"
+    raise ValueError("no model named, and the server has no embedding model: name one (/v1/models marks them `embedding`), or the admin sets one in Server settings")
+
+
+async def _embed(user, given, model, secret, holder, session='', lanes=True) -> tuple[str, list[list[float]], int]:
+    """The one path both ways take: (the model, the vectors in order, tokens read). ValueError: the request's; HTTPException, ProviderError: as for chats"""
+    texts = _embed_texts(given)
+    model = await _embed_model(model)
+    provider, own_name = _resolve(user, model, secret, holder)
+    lane = _lane(model) if lanes else None
+    began, tokens, done = time.monotonic(), 0, False
+    try:
+        if isinstance(provider, groups.Group) or not hasattr(provider, 'embed'):
+            raise ProviderError(400, f'{model.partition("/")[0]} is a group of servers: name one of its servers for embeddings' if isinstance(provider, groups.Group) else f'{model} has no embeddings', 'no_embeddings')
+        async with turns.turn(lane, user['id'], None, session) if lane else contextlib.nullcontext():
+            try:
+                vectors, tokens = await asyncio.wait_for(provider.embed(own_name, texts), EMBED_TIMEOUT)
+            except asyncio.TimeoutError:
+                raise ProviderError(504, f'{model} gave no embeddings in {int(EMBED_TIMEOUT)} s', 'timeout') from None
+        done = True
+        return model, vectors, tokens or sum(len(t) for t in texts) // 4
+    finally:
+        await provider.client.aclose()
+        if done:
+            _record_usage(user['id'], model, {'prompt_tokens': tokens}, time.monotonic() - began, user)
+
+
+@app.route.post('/v1/embeddings', max_body=MAX_BODY)
+async def v1_embeddings(user, body, request):
+    """OpenAI's Embeddings: {input: a text or a list of them, model?, encoding_format?: float | base64}. The same tokens and scopes as
+    /v1/chat/completions (reading is enough), the same pace"""
+    _loop['main'] = asyncio.get_running_loop()
+    _pace(user, _access(user))
+    secret, holder = _holder(request)
+    fmt = body.get('encoding_format') or 'float'
+    if fmt not in ('float', 'base64'):
+        raise HTTPException(400, "encoding_format: 'float' or 'base64'")
+    try:
+        model, vectors, tokens = await _embed(user, body.get('input'), body.get('model'), secret, holder, _session(request))
+    except ValueError as e:
+        return JSONResponse({'error': {'message': str(e), 'type': 'invalid_request_error', 'limits': embed_limits()}}, 400)
+    except ProviderError as e:
+        return JSONResponse(e.body(), e.status)
+    import struct
+    packed = (lambda v: base64.b64encode(struct.pack(f'<{len(v)}f', *v)).decode()) if fmt == 'base64' else (lambda v: v)
+    return {'object': 'list', 'data': [{'object': 'embedding', 'index': i, 'embedding': packed(v)} for i, v in enumerate(vectors)], 'model': model,
+            'usage': {'prompt_tokens': tokens, 'total_tokens': tokens}}
+
+
+@app.answer('embed')
+def bus_embed(user, body, frm=None):
+    """The server's other apps' embeddings (corecat's plugins.ask('askcat', 'embed', user, {texts, model?})), the same path as /v1/embeddings:
+    {model, dims, vectors, limits}. The server's models only (an app holds none of the person's keys). Wrong: an exception that says why and the
+    limits. Logged: who asked, how many and how much, never the texts"""
+    body = body if isinstance(body, dict) else {}
+    texts, n = body.get('texts'), 0
+    try:
+        if not isinstance(texts, list):
+            raise ValueError(f'texts: a list of 1 to {EMBED_TEXTS} texts, {EMBED_CHARS:,} characters in all')
+        n = sum(len(t) for t in texts if isinstance(t, str))
+        _pace(user, _access(user))
+        main = _loop['main']
+        try:
+            asyncio.get_running_loop()
+            here = True
+        except RuntimeError:
+            here = False
+        if main is not None and main.is_running() and not here:  # (a worker thread: asked on the server's loop, in the model's turn)
+            model, vectors, _ = asyncio.run_coroutine_threadsafe(_embed(user, texts, body.get('model'), None, None), main).result(EMBED_TIMEOUT + 30)
+        else:  # (on a loop already, or none seen yet: on one of its own, without the turn)
+            import concurrent.futures
+            with concurrent.futures.ThreadPoolExecutor(1) as ex:
+                model, vectors, _ = ex.submit(asyncio.run, _embed(user, texts, body.get('model'), None, None, lanes=False)).result(EMBED_TIMEOUT + 30)
+    except HTTPException as e:
+        print(f'askcat: embed for {frm or "an app"}: {len(texts) if isinstance(texts, list) else 0} texts, {n} characters: refused ({e.status_code})')
+        raise RuntimeError(f'askcat could not embed: {e.detail} (limits: {EMBED_TEXTS} texts, {EMBED_CHARS:,} characters a call)') from None
+    except (ValueError, ProviderError) as e:
+        print(f'askcat: embed for {frm or "an app"}: {len(texts) if isinstance(texts, list) else 0} texts, {n} characters: refused')
+        raise (ValueError if isinstance(e, ValueError) else RuntimeError)(f'askcat could not embed: {getattr(e, "message", None) or e} (limits: {EMBED_TEXTS} texts, {EMBED_CHARS:,} characters a call)') from None
+    print(f'askcat: embed for {frm or "an app"}: {len(texts)} texts, {n} characters, {model}')
+    return {'model': model, 'dims': len(vectors[0]) if vectors else 0, 'vectors': vectors, 'limits': embed_limits()}
+
+
+@app.route.post('/v1/responses', max_body=MAX_BODY)
+async def v1_responses(user, body, request):
+    """OpenAI's Responses API, as much as coding agents use (responses.py), asked through the same path as /v1/chat/completions"""
+    model = body.get('model')
+    try:
+        req, custom, spaces = responses.to_chat(body, model)
+    except ProviderError as e:
+        return JSONResponse(e.body(), e.status)
+    if not req['messages']:
+        raise HTTPException(400, 'input: a string or a list of items')
+    model, got, fed = _asked(user, req, request)
+    out = responses.Answer(model, custom, body, spaces)
+    try:
+        first = await asyncio.wait_for(got.get(), KEEP_ALIVE) if body.get('stream') else await got.get()
+    except asyncio.TimeoutError:
+        first = WAITS
+    if isinstance(first, ProviderError):  # (refused before anything: an error status, as /v1/chat/completions)
+        return JSONResponse(first.body(), first.status)
+
+    async def chunks():
+        c = first
+        while True:
+            if c is None or isinstance(c, ProviderError):
+                yield c
+                return
+            yield c
+            try:
+                c = await asyncio.wait_for(got.get(), KEEP_ALIVE)
+            except asyncio.TimeoutError:
+                c = WAITS
+
+    if not body.get('stream'):
+        try:
+            async for c in chunks():
+                if isinstance(c, ProviderError):
+                    return JSONResponse(c.body(), c.status)
+                if c is not None and c is not WAITS:
+                    for _ in out.feed(c):
+                        pass
+            for _ in out.end():
+                pass
+            return out.response
+        finally:
+            fed.cancel()
+
+    async def events():
+        try:
+            for e in out.begin():
+                yield responses.event(*e)
+            async for c in chunks():
+                if c is WAITS:
+                    yield ': waiting\n\n'
+                elif isinstance(c, ProviderError):
+                    for e in out.failed(c):
+                        yield responses.event(*e)
+                elif c is None:
+                    for e in out.end():
+                        yield responses.event(*e)
+                else:
+                    for e in out.feed(c):
+                        yield responses.event(*e)
+        finally:
+            fed.cancel()
+
+    return StreamingResponse(events(), media_type='text/event-stream', headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
+
 # ---------- asking from askcat-web: a run, told over the bus ----------
 # A page reaches the server through the hub, which answers each request whole (and gives up after 30 s): no stream. So the page starts
 # a run (POST /chat), and its text comes as it's written over the bus (the account's hubs: 'chat' messages from core, a few a second),
@@ -1152,9 +1405,14 @@ RUN_ID = re.compile(r'^[A-Za-z0-9-]{8,64}$')
 RUN_KEEP = 600.0   # (seconds a run is kept after it ends)
 TELL_EVERY = 0.25  # (seconds between the bus messages of a run)
 _runs: dict[tuple[int, str], dict] = {}
+# (set by ask.py around a question from another app's page: (its app, how its pages are told), for the answer that begins)
+asking: contextvars.ContextVar = contextvars.ContextVar('asking', default=None)
 
 
 def _tell(uid, run, body):
+    if (r := _runs.get((uid, run))) and r.get('frm'):  # (a question from another app's page: that app's pages told too)
+        with contextlib.suppress(Exception):
+            r['frm'][1](run, window.units(r['text']))
     post = getattr(app.core, 'bus_post', None)
     if post:
         try:
@@ -1176,6 +1434,7 @@ async def start_chat(user, body, request):
     chat's record (corecat's sync, askcat's chats) gets the answer once it's finished, from the server itself: kept even if the page that
     asked has gone meanwhile (closed, reloaded). The page sends the same change too: kept once (by its id), whichever comes first."""
     rpm = _access(user)
+    frm = asking.get()  # (a question from another app's page: ask.py)
     run = body.get('run')
     if not isinstance(run, str) or not RUN_ID.match(run):
         raise HTTPException(400, 'run: an id of the page\'s')
@@ -1195,7 +1454,7 @@ async def start_chat(user, body, request):
     before = body.get('continues')  # (an answer that was cut off, to be carried on: what there is of it)
     if before is not None and (not isinstance(before, str) or not before.strip() or len(before) > 2_000_000):
         raise HTTPException(400, 'continues: the answer so far')
-    req = {k: v for k, v in body.items() if k not in ('run', 'keep', 'continues', 'web', 'web_kept', 'tools', 'tool_choice', 'tz', 'temp', 'memory', 'mode', 'allowed', 'instead', 'work')}
+    req = {k: v for k, v in body.items() if k not in ('run', 'keep', 'continues', 'web', 'web_kept', 'tools', 'tool_choice', 'tz', 'temp', 'memory', 'mode', 'allowed', 'instead', 'work', 'apps', 'reads', 'app_levels', 'skills', 'mcp')}
     state: dict = {}  # (filled further down: the memory's tools look at the mode through it)
     how = body.get('web') if body.get('web') in ('always', 'off') else 'auto'
     words = [_words(m) for m in body['messages'] if isinstance(m, dict) and m.get('role') == 'user']  # (the person's own, with no file's)
@@ -1222,12 +1481,34 @@ async def start_chat(user, body, request):
         sent = [[p['node'] for p in m['content'] if isinstance(p, dict) and isinstance(p.get('node'), str)] if isinstance(m.get('content'), list) else [] for m in body['messages'] if isinstance(m, dict) and m.get('role') == 'user']
         await asyncio.to_thread(work.space.take, (sent[-1] if work.space.folder() else [n for x in sent for n in x]) if sent else [])
     takes_ = await takes(body.get('model'))
+    # (the other apps' tools turned on in this chat (its Apps menu; `reads`: an app something was attached from, its reading tools only): apptools.py.
+    # Each app of the chat "Read only" (its reading tools) or "All", as the person set it (`app_levels`); not set: Read only on the server's own
+    # models (small, as gemma4:e4b), All on an outside provider's (task 43))
+    lang = 'ko' if tongue == 'Korean' else 'en'
+    _, read_only = apptools.split_levels(_names(body.get('apps')), apptools.levels_of(body.get('app_levels')), bool(lane))
+    apps_all, closed, apps_ro = apptools.chat_tools(app.core, user, _names(body.get('apps')), _names(body.get('reads')), lang, read_only) if able and (body.get('apps') or body.get('reads')) else ([], lambda name: None, [])
+    # (the outside MCP servers turned on in this chat (the Apps menu's own list; never in a question from another app's page): mcpout.py)
+    mcp_procs = mcpbox.Procs()  # (the programs among them, each run in the sandbox for this answer only: ended with it)
+    mcp_on, mcp_missing = mcpout.chat_tools(_db(), user, mcpout.chosen(body.get('mcp')), secret, holder, lang, mcp_procs) if able and body.get('mcp') and not frm else ([], [])
+    mcp_keyless, mcp_off = [n for n, why in mcp_missing if why == 'key'], [n for n, why in mcp_missing if why == 'off']
     can = ['In this chat you can ' + ('see pictures the person attaches, and ' if takes_ is None or 'image' in takes_ else '') + 'read the text of files they attach.'
-           + ('' if takes_ is None or 'image' in takes_ else ' You cannot see pictures.') + (' You can search the web.' if looks else ' You cannot search the web or open links here.') + (' You can do nothing outside this chat and its workspace.' if work else ' You cannot run programs, or do anything outside this chat.' if names else ' You cannot make pictures, run programs, or do anything outside this chat.')]
-    system = identity.told(_profile_of(user['id']), own_name, "run on the person's server by Ollama" if lane else f'through the provider the person named "{provider.label}"', can, '\n\n'.join(x for x in (tools.told(how == 'always') if looks else '', shows.says(names), work.told(words[-1] if words else '') if work else '', perm.plan_told(words[-1] if words else '') if mode == 'plan' else '', here.said(await context_of(own_name) if lane else 64_000)) if x))
+           + ('' if takes_ is None or 'image' in takes_ else ' You cannot see pictures.') + (' You can search the web.' if looks else ' You cannot search the web or open links here.') + (' You can do nothing outside this chat and its workspace.' if work else ' You cannot run programs, or do anything outside this chat.' if names else ' You cannot make pictures, run programs, or do anything outside this chat.')
+           + (f" You can also use the tools of the person's apps on this server ({', '.join(sorted({apptools.app_of(t) for t in apps_all}))}): they are listed below." if apps_all else '')
+           + (' ' + mcpout.TOLD if mcp_on else '') + (f" The MCP servers {', '.join(mcp_keyless)} are turned on in this chat, but their keys are not opened in the person's browser, so their tools are not given to you: if they are needed, tell the person to open them in askcat's Settings (MCP servers)." if mcp_keyless else '')
+           + (f" The MCP servers {', '.join(mcp_off)} are programs, and the admin has not turned those on on this server, so their tools are not given to you." if mcp_off else '')]
+    # (the account's skills turned on in this chat (its Skills menu): each one's name and description told, the `skill` tool to load one: skills.py)
+    skills_on = await asyncio.to_thread(skills.chat, app.core, user['id'], body.get('skills'), work, lambda: state.get('permits'), temp) if able and body.get('skills') else None
+    if apps_all or mcp_on:  # (with the apps' tools, what's outside the chat is theirs to reach)
+        can[0] = can[0].replace(' do anything outside this chat', ' do anything outside this chat but through the apps\' tools named next')
+    system = identity.told(_profile_of(user['id']), own_name, "run on the person's server by Ollama" if lane else f'through the provider the person named "{provider.label}"', can, '\n\n'.join(x for x in (apptools.told(apps_all, apps_ro), skills_on.told() if skills_on else '', tools.told(how == 'always') if looks else '', shows.says(names), work.told(words[-1] if words else '') if work else '', perm.plan_told(words[-1] if words else '') if mode == 'plan' else '', here.said(await context_of(own_name) if lane else 64_000)) if x))
     body_messages, pictures = shows.history(body['messages'], able, bool(drawn_by), {*names, *(t.name for t in (work.tools() if work else ()))})
     req['messages'] = here.beside(body_messages)
-    req['messages'] = [{'role': 'system', 'content': system}, *({k: v for k, v in m.items() if k != 'at'} if isinstance(m, dict) else m for m in req['messages'])]
+    req['messages'] = [{'role': 'system', 'content': system}, *({k: v for k, v in m.items() if k not in ('at', 'id')} if isinstance(m, dict) else m for m in req['messages'])]
+    # (the apps' tools turned on or off since the chat's last question: told once, with this one; what it has now kept for the next)
+    tools_at = None if before or not able else (keep['chat'] if keep else None, None if keep else apptools.temp_key(body['messages']))
+    tools_now = sorted(t.name for t in apps_all)  # (those given: the chat's apps, at their levels)
+    if tools_at and any(tools_at):
+        req['messages'] = apptools.noted(req['messages'], apptools.change_note(apptools.tools_before(_db(), user['id'], *tools_at), tools_now, {t.name: t.kind for t in apps_all}, read_only))
     if any(isinstance(m.get('content'), list) for m in req['messages'] if isinstance(m, dict)):
         from corecat.storage.store import Who
         from fastapi.concurrency import run_in_threadpool
@@ -1240,12 +1521,14 @@ async def start_chat(user, body, request):
         req.setdefault('presence_penalty', 0.2)
     if before:
         req['messages'] = [*req['messages'], {'role': 'user', 'content': window.go_on(before)}]
+    # (a long chat's older part, summarised: for the server's own models, which read so much at once)
+    sums = summary.Chat(_db(), user['id'], keep['chat'] if keep else None, body['messages'], body.get('model') or '') if _ollama_ish(provider) else None
     if keep:
         made.used(app.core, user['id'], {p['node'] for m in body['messages'] if isinstance(m, dict) and isinstance(m.get('content'), list) for p in m['content'] if isinstance(p, dict) and isinstance(p.get('node'), str)}, keep['chat'])
     _sweep_runs()
     state |= {'user': {'id': user['id'], 'created_at': user['created_at']}, 'text': '', 'unread': 0, 'clipped': False, 'kept': False, 'thought': '', 'thought_ms': None, 'done': False, 'error': None, 'finish': None, 'usage': None,
              'ended': 0.0, 'task': None, 'repeating': False, 'waiting': None, 'web': None, 'work': None, 'keep': None, 'temp': temp, 'ask': None, 'said': [], 'plan': mode == 'plan', 'session': _session(request),
-             'files': [], 'figures': [], 'doing': [], 'undrawn': '', 'instead': _instead(body.get('instead'))}
+             'files': [], 'figures': [], 'doing': [], 'undrawn': '', 'instead': _instead(body.get('instead')), 'summed': 0, 'summary': None, 'summarising': False, 'frm': frm}
 
     def showing():  # (something put in the answer, or under way: told as it is)
         state.update(put.told())
@@ -1298,9 +1581,13 @@ async def start_chat(user, body, request):
         def ask(r):  # (the model asked once, in its turn)
             nonlocal asked_at
             asked_at = time.monotonic()
-            return _in_turn(user, lane, lambda: _fitting(provider, timed(r), own_name, state, 2 if before else 1), moved, _session(request), begins, lambda: not keep or _wanted(user['id'], keep))
+            return _in_turn(user, lane, lambda: _fitting(provider, timed(r), own_name, state, 2 if before else 1, sums, summarising), moved, _session(request), begins, lambda: not keep or _wanted(user['id'], keep))
 
         chat_of = lambda: (keep or state['keep'] or {}).get('chat')
+
+        def summarising(on):  # (the chat's older part being summarised, before the answer: told, as it's waited for)
+            state['summarising'] = on
+            _tell(user['id'], run, {'summarising': on})
 
         def asked():  # (the person's word is asked for, or has come: told to each of the account's browsers)
             state['ask'], state['said'] = permits.card, permits.said
@@ -1308,6 +1595,8 @@ async def start_chat(user, body, request):
 
         permits = state['permits'] = perm.Permits(app.core, user['id'], mode, [x for x in body.get('allowed') or [] if isinstance(x, str)][:50] if temp else (), chat_of,
                                                   lambda: not (k := keep or state['keep']) or _wanted(user['id'], k), asked, state['session'], words[-1] if words else '')
+        permits.scopes = _scopes(request)
+        permits.each = bool(frm)
 
         def looked():  # (a step on the web: told as it's taken)
             if not looks and not visit.steps:
@@ -1334,6 +1623,11 @@ async def start_chat(user, body, request):
         if work:
             mine += work.tools()
         mine += here.tools  # (remember, forget: only where the person's newest message asks for it)
+        mine += apps_all
+        mine += mcp_on
+        if skills_on:
+            mine += skills_on.tools()
+            skills_on.offered = mine
         visit = web.Visit(_search_at, words[-1] if words else '', '\n'.join(words), (await context_of(own_name)) if _ollama_ish(provider) else 64_000, looked)
         visit.parted = bool(work)
         if before:
@@ -1342,7 +1636,7 @@ async def start_chat(user, body, request):
         cites = web.Cites(visit)
         # (with a workspace: more rounds, and what's sent made to fit and told apart from what askcat says of it)
         more = {'most': workspace.ROUNDS, 'sent': lambda ms, words_: work.sent(ms, int((visit.room - min(window.ROOM, visit.room // 4)) * 0.85), visit.asked, 'user' if isinstance(provider, Anthropic) or getattr(provider, 'kind', '') == 'anthropic' else 'system', words_)} if work else {}
-        chunks = tools.rounds(ask, req, visit, looks and how == 'always', permits, mine, again, put.placed, lambda: bool(put.undrawn), **more) if mine else _drawing_first(user, ask, req, put, None if able or mode == 'plan' else draws, words[-1] if words else '', permits, secret, holder, chat_of, temp, moved, _session(request))
+        chunks = tools.rounds(ask, req, visit, looks and how == 'always', permits, mine, again, put.placed, lambda: bool(put.undrawn), **more, closed=closed, narrow=skills_on, pictures=apptools.Shown(takes_ is None or 'image' in takes_) if apps_all else None) if mine else _drawing_first(user, ask, req, put, None if able or mode == 'plan' else draws, words[-1] if words else '', permits, secret, holder, chat_of, temp, moved, _session(request))
 
         def tell_more() -> bool:
             # (counted as the page counts. Half a letter at the end waits for its other half)
@@ -1403,6 +1697,7 @@ async def start_chat(user, body, request):
             state['waiting'] = state['ask'] = None
             await chunks.aclose()  # (its place given back, however it ended)
             await provider.client.aclose()
+            await mcp_procs.close()  # (the MCP servers' programs this answer started)
             state['by'] = getattr(provider, 'by', None)  # (of a group: the member that answered)
             if provider.limits:
                 _limits[(user['id'], provider.label)] = (time.time(), provider.limits)
@@ -1418,12 +1713,13 @@ async def start_chat(user, body, request):
             state['text'] = state['text'].rstrip('\n') if put.files or put.figures else state['text']
             put.now.clear(); state['doing'] = []
             state['work'] = work.kept() if work else None
-            state['done'], state['ended'] = True, time.monotonic()
+            ended = time.monotonic()
             still = accounts.same(_db(), user)  # (deleted meanwhile: nothing more of it is kept or told, least of all to another of its number)
             _record_usage(user['id'], body.get('model'), state['usage'], time.monotonic() - began, user)
             # (half a letter that never got its other half isn't one)
             state['text'], state['thought'] = (t.encode('utf-8', 'ignore').decode() for t in (state['text'], state['thought']))
             if not still:
+                state['done'], state['ended'] = True, ended
                 return _let_go(user['id'])
             kept_in = keep or state['keep']  # (a temporary chat kept as it was answered: its answer goes there too)
             if kept_in and (state['finish'] != 'lost' or state['text']):
@@ -1433,11 +1729,20 @@ async def start_chat(user, body, request):
                     asyncio.get_running_loop().call_later(chatfile.QUIET + 1, _chat_files)
                 except Exception as e:
                     print(f'askcat: the answer could not be kept: {type(e).__name__}')
+            if tools_at and any(tools_at) and not state['error'] and (state['text'] or state['finish'] not in ('stopped', 'lost')):
+                with contextlib.suppress(Exception):  # (the change was told: not again)
+                    apptools.keep_tools(_db(), user['id'], *tools_at, tools_now)
             if kept_in and (state['finish'] != 'stopped' or here.done or state.get('interrupted')) and not state['error']:
                 with contextlib.suppress(Exception):  # (the answer's end never waits for it, nor fails with it)
                     here.over(sys.modules[__name__], body.get('model') or '', permits)
+            # (done only now, with `kept` said: the page reads its state on another thread, and an answer seen done but not yet
+            # kept was sent again by the page as its own)
+            state['done'], state['ended'] = True, ended
             tell_more()
             _tell(user['id'], run, {'done': True, 'usage': state['usage'], **_ended(state)})
+            if sums and state['text'] and not state['error'] and state['finish'] not in ('stopped', 'lost'):
+                # (near the limit: the part the next question would leave out, summarised now, in the background)
+                sums.ahead(state['text'], lambda *a: _summary_ahead(user, body.get('model') or '', secret, holder, sums, *a), (state['usage'] or {}).get('prompt_tokens'))
             if light_model() and state['text'] and not state['error']:
                 # (the small jobs for it, in the background: nothing waits for them)
                 if kept_in:
@@ -1486,7 +1791,8 @@ def _ended(state) -> dict:
     """How an answer ended, as the page is told"""
     return {'finish': state['finish'], 'error': state['error'], 'length': window.units(state['text']), 'tlength': window.units(state['thought']), 'repeating': state['repeating'],
             'took_ms': state.get('took_ms'), 'thought_ms': state['thought_ms'], 'unread': state['unread'], 'clipped': state['clipped'], 'kept': state['kept'], 'web': state['web'], 'work': state['work'], 'said': state['said'], 'plan': state['plan'],
-            'files': state['files'], 'figures': state['figures'], 'undrawn': state['undrawn'], 'blank': state.get('blank', False), **({'by': state['by']} if state.get('by') else {})}
+            'files': state['files'], 'figures': state['figures'], 'undrawn': state['undrawn'], 'blank': state.get('blank', False), **({'by': state['by']} if state.get('by') else {}),
+            **({'summed': state['summed'], 'summary': state['summary']} if state.get('summed') else {})}
 
 
 def _instead(x) -> dict | None:
@@ -1510,10 +1816,10 @@ async def _drawing_first(user, ask, req, put, model, words, permits, secret, hol
             yield c
 
 
-async def _fitting(provider, req: dict, name: str, state: dict, last: int):
+async def _fitting(provider, req: dict, name: str, state: dict, last: int, sums: summary.Chat | None = None, told=lambda on: None):
     """The answer's chunks, the chat made to fit in what a model of the server's Ollama reads at once, room for the answer left: its oldest
-    exchanges left out, whole (`unread`: how many messages); the newest question too long by itself, cut short (`clipped`). Others' models
-    say what they say"""
+    exchanges summarised (summary.py: `summed`, how many exchanges the summary covers), or, with none to be had, left out, whole (`unread`:
+    how many messages); the newest question too long by itself, cut short (`clipped`). Others' models say what they say"""
     if not _ollama_ish(provider):
         async with contextlib.aclosing(provider.stream(req)) as it:
             async for c in it:
@@ -1522,9 +1828,20 @@ async def _fitting(provider, req: dict, name: str, state: dict, last: int):
     most = await context_of(name)
     most -= min(window.ROOM, most // 4)
     all_, measured = req['messages'], None
+    ask = None
+    if sums:
+        ask = summary.asker(provider, name, 'thinking' in await _caps_of(sums.model))
     for n in range(6):
         req['messages'], out = window.trim(all_, most, last, measured)
-        state['unread'] = out
+        state['unread'], state['summed'], state['summary'] = out, 0, None
+        if out and sums:
+            put = await sums.fit(all_, most, last, measured, ask, told)
+            if put is not None:
+                u = sums.used
+                req['messages'], state['unread'], state['summed'] = put, 0, u['upto']
+                state['summary'] = {'upto': u['upto'], 'text': u['text'], 'made': u['made']}
+        if sums:
+            sums.seen, sums.sent = (all_, most, measured), req['messages']
         try:
             async with contextlib.aclosing(provider.stream(req)) as it:
                 async for c in it:
@@ -1543,6 +1860,52 @@ async def _fitting(provider, req: dict, name: str, state: dict, last: int):
             if not cut:
                 raise ProviderError(413, 'this is longer than the model can read at once', 'too_long') from None
             all_, measured, state['clipped'] = cut, None, True
+
+
+SUMMARY_PATIENCE = 900.0  # (seconds one made after an answer waits for the server's models to be free, at most)
+
+
+async def _summary_ahead(user, model: str, secret, holder, sums: summary.Chat, upto: int, before, segs, room: int, cap: int):
+    """A summary made after an answer, for the next question: as a small job is (people's answers first), and kept with the chat"""
+    began = time.monotonic()
+    for _ in range(summary.TRIES):
+        while turns.busy():
+            if time.monotonic() - began > SUMMARY_PATIENCE:
+                return
+            await asyncio.sleep(0.5)
+        if (h := sums.best(upto)) and h['upto'] >= upto or not accounts.same(_db(), user):
+            return
+        try:
+            provider, name = _resolve(user, model, secret, holder)
+        except HTTPException:
+            return
+        try:
+            thinks = 'thinking' in await _caps_of(model)
+            text = await turns.job(summary.write(summary.asker(provider, name, thinks), before, segs, room, cap))
+        except gate.GaveWay:
+            continue
+        except Exception as e:
+            return print(f'askcat: a summary could not be made: {type(e).__name__}')
+        finally:
+            await provider.client.aclose()
+        if text and accounts.same(_db(), user):
+            sums.keep(upto, text)
+        return
+
+
+@app.route.get('/summary')
+def read_summary(user, chat: str, upto: int):
+    """The summary of a chat's first `upto` exchanges an answer read in place of them"""
+    _access(user)
+    got = summary.read(_db(), user['id'], chat, upto) if 0 < len(chat) <= 64 else None
+    if not got:
+        raise HTTPException(404, 'no such summary')
+    return got
+
+
+def _names(x) -> list[str]:
+    """A list of apps' names the page sent"""
+    return [a for a in x if isinstance(a, str) and apptools.APP_NAME.match(a)][:20] if isinstance(x, list) else []
 
 
 def _keep_of(k):
@@ -1620,17 +1983,11 @@ def _keep_answer(uid, keep, model, state, run='', before=''):
         turn['cut_off'] = True
     elif state.get('blank') or not turn['content'] and not turn.get('undrawn') and not state['error'] and state['finish'] not in ('stopped', 'lost'):
         turn['blank'] = True
-    for f in ('unread', 'clipped'):
-        if state[f]:
+    for f in ('unread', 'clipped', 'summed'):
+        if state.get(f):
             turn[f] = state[f]
-    op = json.dumps({'k': 'turn', 'chat': keep['chat'], 'turn': turn}, separators=(',', ':'))
-    db, core = _db(), app.core
-    with db.lock:
-        oid = f"answer-{keep['id']}" if not before else f"more-{keep['id'][:40]}-{run[-12:]}"  # (an answer is kept once; each time it's carried on, once more)
-        if not db.one('select 1 from sync_ops where user_id = ? and app = ? and op_id = ?', uid, 'askcat', oid):
-            db.run('insert into sync_ops (user_id, app, seq, op_id, device, at, body) values (?, ?, ?, ?, ?, ?, ?)',
-                   uid, 'askcat', core.sync_head(uid, 'askcat') + 1, oid, 'askcat-server', time.time(), op)
-    core.notify([uid], 'head', {'app': 'askcat', 'head': core.sync_head(uid, 'askcat')})
+    oid = f"answer-{keep['id']}" if not before else f"more-{keep['id'][:40]}-{run[-12:]}"  # (an answer is kept once; each time it's carried on, once more)
+    apptools.sync_put(app.core, uid, {'k': 'turn', 'chat': keep['chat'], 'turn': turn}, id=oid)
 
 
 @app.route.get('/chat/{run}')
@@ -1639,7 +1996,7 @@ def chat_state(user, run: str, after: int = 0, tafter: int = 0):
     if not r:
         raise HTTPException(404, 'no such run')
     (after, text), (tafter, thought) = window.after(r['text'], after), window.after(r['thought'], tafter)
-    return {'at': after, 'text': text, 'tat': tafter, 'thought': thought, 'done': r['done'], 'usage': r['usage'], 'waiting': r['waiting'], 'ask': r['ask'], 'doing': r['doing'], **_ended(r)}
+    return {'at': after, 'text': text, 'tat': tafter, 'thought': thought, 'done': r['done'], 'usage': r['usage'], 'waiting': r['waiting'], 'ask': r['ask'], 'doing': r['doing'], 'summarising': r.get('summarising', False), **_ended(r)}
 
 
 class Repeats:
@@ -1964,6 +2321,8 @@ def temp_end(user, body):
     _access(user)
     page = body.get('page')
     made.end(app.core, user['id'], _nodes_of(body), page if isinstance(page, str) and 0 < len(page) <= 64 else None)
+    summary.forget(user['id'], temp_only=True)  # (its summaries: kept no longer than it)
+    apptools.forget_temp(user['id'])  # (and the apps' tools it had on)
     return {'ok': True}
 
 
@@ -2003,8 +2362,8 @@ async def answer_card(user, run: str, body):
     if not r or not r.get('permits'):
         raise HTTPException(404, 'no such run')
     card = r['permits'].card
-    if say == 'chat' and card and card['id'] == body['card'] and card['kind'] == 'lasting':
-        raise HTTPException(400, "what can't be undone is asked each time")
+    if say == 'chat' and card and card['id'] == body['card'] and (card['kind'] == 'lasting' or r['permits'].each):
+        raise HTTPException(400, "what can't be undone is asked each time" if card['kind'] == 'lasting' else 'a question from another app asks each time')
     return {'settled': r['permits'].answer(body['card'], say, body.get('words') or '')}
 
 
@@ -2057,6 +2416,114 @@ def forget_packages(user, request, name: str | None = None):
     return {'packages': workspace.packages_of(_db(), user['id'])}
 
 
+# ---------- skills (skills.py, skill_import.py): the person's own, from a browser of theirs ----------
+def _skill_no(e: skills.No):
+    raise HTTPException(400, str(e))
+
+
+@app.route.get('/skills')
+async def list_skills(user, request):
+    """{skills: [{name, description, problems, files, size, scripts, source?}], new_chats: 'none' | 'all'}"""
+    _need_browser(request)
+    _access(user)
+    return {'skills': await run_in_threadpool(skills.listed, app.core, user['id']), 'new_chats': skills.new_chats(_db(), user['id'])}
+
+
+@app.route.get('/skills/names')
+async def skill_names(user):
+    """{skills: [{name, description}], new_chats}: the account's skills a chat can turn on (those without problems), for the terminal app's
+    /skills, with an agent's token too: their names and descriptions only, never their files"""
+    _access(user)
+    got = await run_in_threadpool(skills.listed, app.core, user['id'])
+    return {'skills': [{'name': s['name'], 'description': s['description']} for s in got if not s['problems']], 'new_chats': skills.new_chats(_db(), user['id'])}
+
+
+@app.route.put('/skills/settings')
+def skills_settings(user, body, request):
+    """{new_chats: 'none' | 'all'}: whether a new chat has the account's skills on"""
+    _need_browser(request)
+    try:
+        skills.keep_new_chats(_db(), user['id'], body.get('new_chats'))
+    except skills.No as e:
+        _skill_no(e)
+    return {'new_chats': skills.new_chats(_db(), user['id'])}
+
+
+@app.route.get('/skills/one/{name}')
+async def read_skill(user, request, name: str):
+    """One skill: its SKILL.md (`text`), its files (`paths`), where it came from"""
+    _need_browser(request)
+    try:
+        return await run_in_threadpool(skills.read, app.core, user['id'], name)
+    except skills.No as e:
+        raise HTTPException(404, str(e))
+
+
+@app.route.put('/skills/one/{name}', max_body=4 * skills.MOST_SKILL_MD)
+async def save_skill(user, body, request, name: str):
+    """{text, new?}: its SKILL.md, written as the person wrote it in Settings (`new`: a skill that mustn't be there yet)"""
+    _need_browser(request)
+    _access(user)
+    text = body.get('text')
+    if not isinstance(text, str) or len(text.encode()) > skills.MOST_SKILL_MD:
+        raise HTTPException(400, 'text: the SKILL.md')
+    try:
+        await run_in_threadpool(skills.write, app.core, user['id'], name, {'SKILL.md': text.encode()}, body.get('new') is True, None if body.get('new') is True else False)
+        return await run_in_threadpool(skills.read, app.core, user['id'], name)
+    except skills.No as e:
+        _skill_no(e)
+
+
+@app.route.delete('/skills/one/{name}')
+async def delete_skill(user, request, name: str):
+    _need_browser(request)
+    try:
+        await run_in_threadpool(skills.remove, app.core, user['id'], name)
+    except skills.No as e:
+        _skill_no(e)
+    return {'deleted': name}
+
+
+@app.route.post('/skills/look')
+async def look_skill(user, body, request):
+    """{url} (a GitHub repository or folder, owner/repo, a skills.sh page), or {again: name} (an update of an imported one): fetched and
+    shown, nothing kept: {look, name, skill_md, files, problems, warnings, source, there, was?}, or {choices} to pick from"""
+    _need_browser(request)
+    _pace(user, _access(user))
+    try:
+        if isinstance(body.get('again'), str):
+            return await skill_import.look_again(app.core, user['id'], body['again'])
+        return await skill_import.look(app.core, user['id'], body.get('url') if isinstance(body.get('url'), str) else '')
+    except skills.No as e:
+        _skill_no(e)
+
+
+@app.route.post('/skills/keep')
+async def keep_skill(user, body, request):
+    """{look, replace?}: what was shown, kept, as the person said. `replace`: over the skill of that name, which they were told is there"""
+    _need_browser(request)
+    _access(user)
+    if not isinstance(body.get('look'), str):
+        raise HTTPException(400, 'look: the one shown')
+    try:
+        return await run_in_threadpool(skill_import.keep, app.core, user['id'], body['look'], body.get('replace') is True)
+    except skills.No as e:
+        _skill_no(e)
+
+
+@app.route.delete('/skills/look/{lid}')
+def forget_look(user, lid: str):
+    skill_import.forget(user['id'], lid)
+    return {'forgotten': True}
+
+
+@app.route.get('/skills/csw-studio.zip')
+def csw_studio_skill(user):
+    """The CSW Studio skill for outside harnesses (Claude Code, Codex, OpenCode), as a folder to put among theirs"""
+    from fastapi.responses import Response
+    return Response(skills.bundled_zip(), media_type='application/zip', headers={'Content-Disposition': 'attachment; filename="csw-studio-skill.zip"', 'Cache-Control': 'no-store'})
+
+
 # ---------- a step in a chat's workspace, taken back (workspace.py) ----------
 @app.route.post('/work/undo')
 def work_undo(user, body):
@@ -2077,23 +2544,29 @@ def _need_browser(request):
         raise HTTPException(403, "not with an agent's token")
 
 
+def _scopes(request) -> list[str] | None:
+    """The scopes of the agent's token a request carries (agents.py); None: not an agent's (a browser's own)"""
+    if not _token_client(request).startswith(CLI):
+        return None
+    return agents.of(_db(), _session(request))
+
+
 @app.route.get('/tokens')
 def list_tokens(user, request):
     _need_browser(request)
-    rows = _db().q("select token, client, created_at, last_seen from sessions where user_id = ? and kind = 'token' and client like ? order by created_at",
-                   user['id'], CLI + '%')
-    return {'tokens': [{'id': r['token'][:16], 'name': r['client'][len(CLI) + 2:], 'created_at': r['created_at'], 'last_seen': r['last_seen']} for r in rows]}
+    rows = _db().q("select token, client, created_at, last_seen, expires_at, ip from sessions where user_id = ? and kind = 'token' and client like ? and expires_at > ? order by created_at",
+                   user['id'], CLI + '%', time.time())
+    return {'tokens': [{'id': r['token'][:16], 'name': r['client'][len(CLI) + 2:], 'scopes': agents.of(_db(), r['token'][:16]), 'created_at': r['created_at'],
+                        'last_seen': r['last_seen'], 'expires_at': r['expires_at'], 'ip': r['ip'] or ''} for r in rows]}
 
 
-@app.route.post('/tokens')
-def make_token(user, body, request):
-    """A token for an agent, given every key this browser holds. Shown once."""
-    _need_browser(request)
-    _access(user)
+def _new_agent_token(user, request, name: str, scopes: list[str]) -> dict:
+    """A token for an agent, given every key this browser holds (so it reaches the account's own providers and MCP servers), with its scopes"""
     secret, holder = _holder(request)
-    name = str(body.get('name') or 'agent').strip()[:40] or 'agent'
+    name = ' '.join(str(name or '').split())[:60] or 'agent'
     tok = auth.new_token(_db(), user['id'], f'{CLI}: {name}', ['askcat'], request.headers.get('user-agent', ''), request.client.host if request.client else '')
     t_holder = keys.holder_of(tok, 't')
+    agents.keep(_db(), user['id'], t_holder[2:], scopes)
     n = 0
     for row in _db().q('select * from askcat_providers where user_id = ?', user['id']):
         key = _key_of(user, row, secret, holder)
@@ -2103,7 +2576,27 @@ def make_token(user, body, request):
     if (k := chatgpt.key_of(_db(), user['id'], secret, holder)):  # (the account's ChatGPT plan too: the agent is the account's own)
         chatgpt.keep_key(_db(), user['id'], tok, t_holder, k)
         n += 1
-    return {'token': tok, 'id': t_holder[2:], 'name': name, 'keys': n}
+    for r in _db().q('select * from askcat_mcp_servers where user_id = ? and sealed is not null', user['id']):  # (its outside MCP servers' keys too, as the providers': mcpout.py)
+        if (h := mcpout.key_of(_db(), user['id'], r, secret, holder)):
+            mcpout.keep_key(_db(), user['id'], r['id'], tok, t_holder, h)
+            n += 1
+    return {'token': tok, 'id': t_holder[2:], 'name': name, 'keys': n, 'scopes': scopes}
+
+
+@app.route.post('/tokens')
+def make_token(user, body, request):
+    """{name, scopes?}: a token for an agent, given every key this browser holds. Shown once. Scopes: read (always), change, lasting (with change only)"""
+    _need_browser(request)
+    _access(user)
+    return _new_agent_token(user, request, body.get('name') or 'agent', agents.scopes_given(body.get('scopes')))
+
+
+@app.route.get('/tokens/this')
+def this_token(user, request):
+    """The agent's own token: its name and scopes (for the program to say what it may do)"""
+    if not _token_client(request).startswith(CLI):
+        raise HTTPException(400, "not an agent's token")
+    return {'name': _token_client(request)[len(CLI) + 2:], 'scopes': _scopes(request), 'user': user['username']}
 
 
 @app.route.delete('/tokens/{tid}')
@@ -2114,11 +2607,264 @@ def end_token(user, request, tid: str):
         raise HTTPException(404, 'no such token')
     _db().run('delete from sessions where token = ?', row['token'])
     _forget_holder('t:' + tid)
+    agents.forget(_db(), tid)
+    app.core.fire('signout', tid)
     return {'ok': True}
+
+
+# ---------- outside MCP servers (mcpout.py): each account's, added by address or found in the MCP Registry ----------
+_MCP_STATUS = {'address': 400, 'bad': 400, 'taken': 409, 'none': 404, 'auth': 424, 'key': 424, 'timeout': 504, 'unreachable': 502, 'too-big': 502, 'failed': 502, 'off': 403}
+
+
+def _mcp_refused(e: mcpout.McpError):
+    return HTTPException(_MCP_STATUS.get(e.code, 502), e.message)
+
+
+def _mcp_may(user, pace: bool = False):
+    rpm = _access(user)
+    if not mcpout.on(_db()):
+        raise HTTPException(403, "outside MCP servers are turned off on this server by its admin")
+    if pace:
+        _pace(user, rpm)
+
+
+@app.route.get('/mcp')
+def mcp_servers(user, request):
+    """{on, servers}: the account's MCP servers, each with its tools as last listed and what each is sent"""
+    _access(user)
+    _, holder = _holder(request)
+    return {'on': mcpout.on(_db()), 'stdio': mcpout.stdio_on(_db()), 'servers': mcpout.listed(_db(), user['id'], holder) if mcpout.on(_db()) else []}
+
+
+@app.route.post('/mcp/look')
+async def mcp_look(user, body, request):
+    """{url, headers?} or {stdio: {type, package, version}, headers?: its environment}: what a server says of itself and its tools, before
+    it's added (a program's: the package, its version and command too). Nothing kept but a program's environment"""
+    _mcp_may(user, pace=True)
+    try:
+        return await mcpout.look(body.get('url'), body.get('headers'), body.get('stdio'), _db())
+    except mcpout.McpError as e:
+        raise _mcp_refused(e) from None
+
+
+@app.route.post('/mcp')
+async def mcp_add(user, body, request):
+    """{url, name, headers?, sealed?, found?}: kept, with the tools it lists now; its headers sealed (by the page, with the vault) and kept for this browser"""
+    _mcp_may(user, pace=True)
+    secret, holder = _holder(request)
+    try:
+        sid = await mcpout.add(_db(), user['id'], body, secret, holder)
+        return mcpout.one(_db(), user['id'], sid, holder)
+    except mcpout.McpError as e:
+        raise _mcp_refused(e) from None
+
+
+@app.route.post('/mcp/{sid}/look')
+async def mcp_look_again(user, request, sid: int):
+    """Its tools listed again, and kept as they are now"""
+    _mcp_may(user, pace=True)
+    secret, holder = _holder(request)
+    try:
+        await mcpout.look_again(_db(), user['id'], sid, secret, holder)
+        return mcpout.one(_db(), user['id'], sid, holder)
+    except mcpout.McpError as e:
+        raise _mcp_refused(e) from None
+
+
+@app.route.put('/mcp/{sid}/key')
+def mcp_key_here(user, body, request, sid: int):
+    """{headers}: opened from the vault in this browser, kept for it ({}: forgotten here)"""
+    _mcp_may(user)
+    secret, holder = _holder(request)
+    try:
+        r = mcpout.row(_db(), user['id'], sid)
+        headers = (mcpbox.check_env if r['stdio'] else mcpout.check_headers)(body.get('headers'))
+        if headers and sorted(headers) != json.loads(r['heads']):
+            raise mcpout.McpError('bad', 'not the headers this server was added with')
+        mcpout.keep_key(_db(), user['id'], sid, secret, holder, headers)
+    except mcpout.McpError as e:
+        raise _mcp_refused(e) from None
+    return {'ok': True}
+
+
+@app.route.delete('/mcp/{sid}')
+def mcp_drop(user, sid: int):
+    try:
+        mcpout.drop(_db(), user['id'], sid)
+    except mcpout.McpError as e:
+        raise _mcp_refused(e) from None
+    return {'ok': True}
+
+
+@app.route.get('/mcp/registry')
+async def mcp_registry(user, search: str = '', cursor: str = ''):
+    """The official MCP Registry's servers, by name (search: 3 letters or more), a page at a time (cursor)"""
+    _mcp_may(user, pace=True)
+    try:
+        got = await mcpout.registry(search, cursor)
+    except mcpout.McpError as e:
+        raise _mcp_refused(e) from None
+    return {**got, 'servers': [{**x, 'suggested': mcpout.suggested_name(x['name'])} for x in got['servers']]}
+
+
+# ---------- device login (agents.py): a program shows a code, the person types it here ----------
+def _refused(e: agents.Refused):
+    return HTTPException(e.status, e.detail)
+
+
+@app.route.post('/device')
+def device_begin(body, request):
+    """{name}: (no sign-in) a code for the person to type, the device code to ask with, and where to type it (the server's own site's askcat, else
+    askcat.ghyeok.com)"""
+    ip = request.client.host if request.client else ''
+    try:
+        begun = agents.devices.begin(' '.join(str(body.get('name') or 'a program').split())[:60], ip, request.headers.get('user-agent', ''))
+        return agents.with_where(begun, agents.web_of(app.core.config))
+    except agents.Refused as e:
+        raise _refused(e) from None
+
+
+@app.route.post('/device/token')
+def device_token(body):
+    """{device_code}: (no sign-in) the token once the person has said yes; else what RFC 8628 says (400: {detail})"""
+    try:
+        return agents.devices.poll(body.get('device_code'))
+    except agents.Refused as e:
+        raise _refused(e) from None
+
+
+@app.route.post('/device/look')
+def device_look(user, body, request):
+    """{code}: who asked, from where, before the person says yes"""
+    _need_browser(request)
+    _access(user)
+    try:
+        return agents.devices.look(user['id'], body.get('code'))
+    except agents.Refused as e:
+        raise _refused(e) from None
+
+
+@app.route.post('/device/approve')
+def device_approve(user, body, request):
+    """{code, scopes}: yes: a token made as /tokens makes one, for the program to take"""
+    _need_browser(request)
+    _access(user)
+    scopes = agents.scopes_given(body.get('scopes'))
+    try:
+        return {**agents.devices.settle(user['id'], body.get('code'), lambda name: _new_agent_token(user, request, name, scopes)['token']), 'scopes': scopes}
+    except agents.Refused as e:
+        raise _refused(e) from None
+
+
+@app.route.post('/device/deny')
+def device_deny(user, body, request):
+    _need_browser(request)
+    try:
+        return agents.devices.settle(user['id'], body.get('code'))
+    except agents.Refused as e:
+        raise _refused(e) from None
+
+
+# ---------- for programs outside the browser: askcat-mcp, the terminal app (outside.py). Read only; an agent's token or the page's own ----------
+@app.route.get('/chats')
+def outside_chats(user, q: str = '', limit: int = 50, offset: int = 0):
+    """{chats: [{id, title, model, at, turns, first?, snippet?}], more}: the account's chats, the newest first; `q`: words they all have"""
+    _access(user)
+    return outside.listing(_db(), user['id'], q[:200], limit, offset)
+
+
+@app.route.get('/chats/{cid}')
+def outside_chat(user, cid: str):
+    _access(user)
+    c = outside.one(_db(), user['id'], cid)
+    if not c:
+        raise HTTPException(404, 'no such chat')
+    return c
+
+
+@app.route.get('/memories')
+def outside_memories(user):
+    """What askcat remembers of the account (its words, read only): changed only on askcat-web's page"""
+    _access(user)
+    now = memory.settings(_db(), user['id'])
+    return {'use': now['use'], 'items': [{'id': m['id'], 'text': m['text'], 'own': bool(m['own']), 'made': m['made'], 'changed': m['changed']} for m in memory.all_of(_db(), user['id'])]}
+
+
+@app.route.get('/web/search')
+async def outside_search(user, q: str = ''):
+    """{results: [{title, url, text, date}], …}: the web searched by the server's SearXNG (as askcat's answers do)"""
+    _pace(user, _access(user))
+    words = web.plain_query(q)
+    if not words:
+        raise HTTPException(400, 'q: what to search for')
+    if not web_on():
+        raise HTTPException(503, 'there is no web search on this server')
+    try:
+        got = await web.search(await _search_at(), words)
+    except web.WebError as e:
+        raise HTTPException(502, str(e)) from None
+    return {'query': words, 'results': got['results'], 'few': got['few']}
+
+
+@app.route.get('/web/page')
+async def outside_page(user, url: str = ''):
+    """{url, title, text}: a public page's text, read by the server (as askcat's answers do; never an address of the server's own network)"""
+    _pace(user, _access(user))
+    at = web.address(url)
+    if not at or not web_on():
+        raise HTTPException(400 if web_on() else 503, 'url: a public http(s) address' if web_on() else 'reading the web is off on this server')
+    try:
+        got = await web.page(at)
+    except web.WebError as e:
+        raise HTTPException(502, str(e)) from None
+    return {'url': got['url'], 'title': got.get('title') or '', 'text': (got.get('text') or '')[:200_000]}
+
+
+@app.route.get('/apps')
+def apps_with_tools(user):
+    """{apps: [{name, color, logo, tools, reads, changes, admin?}]}: the other apps whose tools a chat may turn on (its Apps menu). `admin`: kept from this account by the admin"""
+    _access(user)
+    return {'apps': apptools.apps_with_tools(app.core, user)}
+
+
+@app.route.get('/tools')
+def outside_tools(user, request):
+    """The apps' tools for outside clients (MCP's shape): those of apps the account may use; those beyond the token's scopes marked `allowed: false`"""
+    _access(user)
+    return {'tools': outside.tools(app.core, user, _scopes(request))}
+
+
+@app.route.post('/tools/call')
+async def outside_tool_call(user, body, request):
+    """{name, arguments}: one of the apps' tools, called for the account: {content: text | json, data?, files?}, or {error: {code, message}}.
+    Refused (403, with what to do) past the token's scopes, or where the admin keeps the account from the app; never run then"""
+    _pace(user, _access(user))
+    name, args = body.get('name'), body.get('arguments')
+    if not isinstance(name, str) or not 0 < len(name) <= 100:
+        raise HTTPException(400, 'name: a tool\'s name')
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise HTTPException(400, 'arguments: an object')
+    t, why, of_app = apptools.named(app.core, user, name)
+    if why == 'none':
+        raise HTTPException(404, 'no such tool')
+    if why == 'off':
+        raise HTTPException(403, apptools.refused_off(of_app))
+    if why == 'admin':
+        raise HTTPException(403, apptools.refused_admin(t['app']))
+    if agents.blocks(_scopes(request), t['kind']):
+        raise HTTPException(403, apptools.refused_scope(t['kind'], t['full']))
+    try:
+        got = await apptools.call(app.core, user, t, args, 'en')
+    except apptools.ToolError as e:
+        return {'error': {'code': e.code, 'message': e.message}}
+    return apptools.for_outside(got)
 
 
 def _forget_holder(holder):
     _db().run('delete from askcat_keys where holder = ?', holder)
+    mcpout.forget_holder(_db(), holder)
     chatgpt.forget_holder(_db(), holder)
 
 
@@ -2133,7 +2879,8 @@ def _signed_out(session):
 
 @app.on('tidy')
 def _tidy():
-    """Keys wrapped for tokens that have ended (expired, or ended from the account page)"""
+    """Keys wrapped for tokens that have ended (expired, or ended from the account page); their scopes"""
+    agents.tidy(_db())
     plan_too = _db().one("select 1 x from sqlite_master where type = 'table' and name = 'askcat_chatgpt_keys'")
     for r in _db().q("select distinct holder from askcat_keys where holder like 't:%'" + (" union select distinct holder from askcat_chatgpt_keys where holder like 't:%'" if plan_too else '')):
         if not _db().one('select 1 from sessions where substr(token, 1, 16) = ?', r['holder'][2:]):
@@ -2150,6 +2897,14 @@ def _tidy():
     except Exception as e:
         print(f'askcat: the trash could not be emptied: {type(e).__name__}')
     memory.tidy(_db())
+    try:  # (the summaries of chats that are gone)
+        summary.tidy(_db(), trash.chats_of)
+    except Exception as e:
+        print(f'askcat: the summaries could not be tidied: {type(e).__name__}')
+    try:  # (and which apps' tools they had on)
+        apptools.tidy(_db(), trash.chats_of)
+    except Exception as e:
+        print(f"askcat: the chats' apps' tools could not be tidied: {type(e).__name__}")
     # (the files of temporary chats whose page is gone; the notes of files that are)
     try:
         made.tidy(app.core, TEMP_LEFT)
@@ -2176,7 +2931,7 @@ def _admin(request):
 
 @app.route.get('/admin')
 async def admin_view(request):
-    _admin(request)
+    me_ = _admin(request)
     sources = []
     for src in _db().q('select * from askcat_sources order by name'):
         got = await _source_models(src)
@@ -2194,12 +2949,12 @@ async def admin_view(request):
     finally:
         await c.aclose()
     access = {r['user_id']: {'off': bool(r['off']), 'rpm': r['rpm']} for r in _db().q('select * from askcat_access')}
-    accounts = [{'id': u['id'], 'username': u['username'], 'name': u['name'] or '', **access.get(u['id'], {'off': False, 'rpm': None}), 'most': perm.of(_db(), u['id'])['most'], **workspace.of(_db(), u['id'])}
+    accounts = [{'id': u['id'], 'username': u['username'], 'name': u['name'] or '', **access.get(u['id'], {'off': False, 'rpm': None}), 'most': perm.of(_db(), u['id'])['most'], 'apps': apptools.allowed_apps(_db(), u['id']), **workspace.of(_db(), u['id'])}
                 for u in _db().q('select id, username, name from users where disabled = 0 order by username')]
-    return {'rpm': int(_db().setting('askcat_rpm') or RPM), 'default_model': _db().setting('askcat_default_model') or None, 'sources': sources, 'accounts': accounts,
+    return {'rpm': int(_db().setting('askcat_rpm') or RPM), 'default_model': _db().setting('askcat_default_model') or None, 'embed_model': _db().setting(EMBED_SETTING) or None, 'mcp': 'on' if mcpout.on(_db()) else 'off', 'mcp_stdio': 'on' if mcpbox.on(_db()) else 'off', 'mcp_stdio_net': mcpbox.nets(_db()), 'node': mcpbox.node(), 'sources': sources, 'accounts': accounts,
             'chatgpt': {'policy': _plan_policy(), 'from_env': bool(os.environ.get('ASKCAT_CHATGPT_SIGNIN')), 'signed_in': _db().one('select count(*) n from askcat_chatgpt where box is not null')['n']},
             'ollama': {'url': ollama_url(), 'version': version, 'models': installed}, 'images': await local_images(), 'memory': await asyncio.to_thread(library.memory),
-            'pulls': [_pull_out(x) for x in _pulls]}
+            'pulls': [_pull_out(x) for x in _pulls], 'tool_apps': [{k: a[k] for k in ('name', 'color', 'logo')} for a in apptools.apps_with_tools(app.core, me_)]}
 
 
 @app.route.patch('/admin')
@@ -2214,6 +2969,24 @@ def admin_settings(request, body):
         if m is not None and (not isinstance(m, str) or '/' not in m or len(m) > 200):
             raise HTTPException(400, 'default_model: <source>/<model>, or null')
         _db().set_setting('askcat_default_model', m or '')
+    if 'embed_model' in body:  # (the embedding model for requests that name none: /v1/embeddings and the apps' `embed`; null: the first of the server's own)
+        m = body['embed_model']
+        if m is not None and (not isinstance(m, str) or '/' not in m or len(m) > 200):
+            raise HTTPException(400, 'embed_model: <source>/<model>, or null')
+        _db().set_setting(EMBED_SETTING, m or '')
+    if 'mcp' in body:  # (outside MCP servers in askcat, for every account: 'on' (the default) or 'off')
+        if body['mcp'] not in ('on', 'off'):
+            raise HTTPException(400, "mcp: 'on' or 'off'")
+        _db().set_setting(mcpout.SETTING, body['mcp'])
+    if 'mcp_stdio' in body:  # (MCP servers that are programs, run in the sandbox (mcpbox.py): 'off' (the default) or 'on')
+        if body['mcp_stdio'] not in ('on', 'off'):
+            raise HTTPException(400, "mcp_stdio: 'on' or 'off'")
+        _db().set_setting(mcpbox.SETTING, body['mcp_stdio'])
+    if 'mcp_stdio_net' in body:  # (the packages among them that may reach the network: none by default)
+        try:
+            _db().set_setting(mcpbox.NET, json.dumps(mcpbox.check_nets(body['mcp_stdio_net'])))
+        except mcpout.McpError as e:
+            raise HTTPException(400, e.message) from None
     if 'chatgpt_signin' in body:  # (who may sign in with ChatGPT: written to config.toml's [askcat], as the settings file is)
         if body['chatgpt_signin'] not in chatgpt.POLICIES:
             raise HTTPException(400, f'chatgpt_signin: one of {", ".join(chatgpt.POLICIES)}')
@@ -2474,6 +3247,19 @@ def account_most(request, body, uid: int):
     if body.get('most') not in perm.CAPS:
         raise HTTPException(400, 'most: ask, read or all')
     perm.keep(_db(), uid, most=body['most'])
+    return {'ok': True}
+
+
+@app.route.put('/admin/accounts/{uid}/apps')
+def account_apps(request, body, uid: int):
+    """{apps}: the apps whose tools the account may use (a list of names), or null: all of them (as a new app's are). Also of the answers on their way"""
+    _admin(request)
+    if not _db().one('select 1 from users where id = ?', uid):
+        raise HTTPException(404, 'no such account')
+    apps = body.get('apps')
+    if apps is not None and (not isinstance(apps, list) or len(apps) > 100 or not all(isinstance(a, str) and apptools.APP_NAME.match(a) for a in apps)):
+        raise HTTPException(400, "apps: the apps' names, or null for all")
+    apptools.keep_apps(_db(), uid, apps)
     return {'ok': True}
 
 
@@ -3168,12 +3954,7 @@ def _keep_picture(uid, keep, model, state):
     n = state['node']
     turn = {'id': keep['id'], 'role': 'assistant', 'content': state['revised'] or '', 'model': model, 'at': keep['at'], 'took_ms': state['took_ms'],
             **({'files': [{'node': n['id'], 'name': n['name'], 'type': n.get('type') or 'image/png', 'size': n.get('size') or 0, 'own': True}]} if n else {'error': state['error']['message']})}
-    db, core, oid = _db(), app.core, f"answer-{keep['id']}"
-    with db.lock:
-        if not db.one('select 1 from sync_ops where user_id = ? and app = ? and op_id = ?', uid, 'askcat', oid):
-            db.run('insert into sync_ops (user_id, app, seq, op_id, device, at, body) values (?, ?, ?, ?, ?, ?, ?)', uid, 'askcat', core.sync_head(uid, 'askcat') + 1, oid, 'askcat-server', time.time(),
-                   json.dumps({'k': 'turn', 'chat': keep['chat'], 'turn': turn}, separators=(',', ':')))
-    core.notify([uid], 'head', {'app': 'askcat', 'head': core.sync_head(uid, 'askcat')})
+    apptools.sync_put(app.core, uid, {'k': 'turn', 'chat': keep['chat'], 'turn': turn}, id=f"answer-{keep['id']}")
 
 
 @app.route.post('/images')
@@ -3362,3 +4143,12 @@ def limits(user):
     if row and row['box']:  # (the plan's limits are OpenAI's to show: never guessed here)
         out['providers'].append({'name': chatgpt.NAME, 'dashboard': chatgpt.USAGE, 'plan': True})
     return out
+
+
+# ---------- askcat as the server's `ask` service: the other apps' pages asking (ask.py; corecat 1.10.0) ----------
+def _asks(core):
+    from . import ask
+    return ask.Asks(sys.modules[__name__])
+
+
+apptools.provide_ask(app, _asks)

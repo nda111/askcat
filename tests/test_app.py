@@ -854,8 +854,8 @@ try:
     check(True, "a chat whose model was taken off the server: the server's default instead")
     go_to('Basel'); expect(E.locator('#turns .katex-display')).to_have_count(1)
 
-    # maths: small parts small (the styles are those of the KaTeX that draws), a block a block
-    sizes = E.evaluate("""() => [...document.querySelectorAll('#turns .katex-html')].map((k) => { const base = parseFloat(getComputedStyle(k).fontSize), small = [...k.querySelectorAll('.sizing')].map((s) => parseFloat(getComputedStyle(s).fontSize) / base); return [Math.max(...small), small.length] })""")
+    # maths: small parts small (the styles are those of the KaTeX that draws: 0.18 named its sizes .katex-sizing, once .sizing), a block a block
+    sizes = E.evaluate("""() => [...document.querySelectorAll('#turns .katex-html')].map((k) => { const base = parseFloat(getComputedStyle(k).fontSize), small = [...k.querySelectorAll('.katex-sizing')].map((s) => parseFloat(getComputedStyle(s).fontSize) / base); return [Math.max(...small), small.length] })""")
     check(len(sizes) == 2 and all(s[0] < 0.8 and s[1] >= 3 for s in sizes), f'the Basel sum, in a line and as a block: its limits, powers and fractions small as they should be ({sizes})')
     bold, plain = E.evaluate("[getComputedStyle(document.querySelector('#turns strong')), getComputedStyle(document.querySelector('#turns .answer'))].map((s) => s.color)")
     check(bold == plain, 'bold words: bold, no colour of their own')

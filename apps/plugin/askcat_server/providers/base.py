@@ -135,6 +135,10 @@ class Provider:
         """The answer to a Chat Completions request (its `model` the provider's own name), as chunks: an async iterator."""
         raise NotImplementedError
 
+    async def embed(self, model: str, texts: list[str]) -> tuple[list[list[float]], int]:
+        """Each text as a vector, in order, by an embedding model (its own name): (vectors, tokens read; 0 if not said)"""
+        raise ProviderError(400, f'{self.label} has no embeddings', 'no_embeddings')
+
     async def _send(self, method: str, path: str, **kw) -> httpx.Response:
         try:
             r = await self.client.request(method, self.base + path, timeout=TIMEOUT, **kw)

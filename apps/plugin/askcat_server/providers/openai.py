@@ -32,8 +32,28 @@ class OpenAI(Provider):
                 out['input'] = [x for x in arch['input_modalities'] if isinstance(x, str)]
             if isinstance(arch.get('output_modalities'), list):
                 out['output'] = [x for x in arch['output_modalities'] if isinstance(x, str)]
+            top = m.get('top_provider') if isinstance(m.get('top_provider'), dict) else {}
+            # (how much it reads at once, where the service says it: OpenRouter's context_length, Groq's context_window, vLLM's max_model_len)
+            n = next((v for v in (m.get('context_length'), m.get('context_window'), m.get('max_model_len'), top.get('context_length'))
+                      if isinstance(v, int) and not isinstance(v, bool) and v > 0), None)
+            if n:
+                out['context'] = n
             return out
         return sorted((one(m) for m in data if isinstance(m, dict) and m.get('id')), key=lambda m: m['id'])
+
+    async def embed(self, model: str, texts: list[str]) -> tuple[list[list[float]], int]:
+        """OpenAI's /embeddings (vLLM, LM Studio, llama.cpp's server, Mistral, Gemini's compatible one and the rest take it as well)"""
+        r = await self._send('POST', '/embeddings', json={'model': model, 'input': texts, 'encoding_format': 'float'}, headers=self.headers())
+        try:
+            said = r.json()
+            data = sorted(said['data'], key=lambda d: d.get('index', 0))
+            vectors = [[float(x) for x in d['embedding']] for d in data]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise ProviderError(502, f'{self.label} gave no embeddings') from None
+        if len(vectors) != len(texts):
+            raise ProviderError(502, f'{self.label} gave {len(vectors)} embeddings for {len(texts)} texts')
+        u = said.get('usage') if isinstance(said.get('usage'), dict) else {}
+        return vectors, int(u.get('prompt_tokens') or u.get('total_tokens') or 0)
 
     async def stream(self, req: dict):
         if responses_only(req['model']):

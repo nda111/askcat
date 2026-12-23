@@ -693,16 +693,14 @@ class Job:
 
     def _write(self, ops: list, again: bool = False):
         """As changes to the account's chats, as the page's own, each once (written again only if it's another)"""
+        from .apptools import sync_put
         db, core, uid = self.core.db, self.core, self.uid
         with db.lock:
             for op in ops:
                 body = json.dumps(op, separators=(',', ':'), ensure_ascii=False)
                 # (the same change once; a chat deleted since and imported again: all of it anew)
                 oid = 'import-' + hashlib.sha256(body.encode() + (str(time.time_ns()).encode() if again else b'')).hexdigest()[:40]
-                if db.one('select 1 from sync_ops where user_id = ? and app = ? and op_id = ?', uid, 'askcat', oid):
-                    continue
-                db.run('insert into sync_ops (user_id, app, seq, op_id, device, at, body) values (?, ?, ?, ?, ?, ?, ?)',
-                       uid, 'askcat', core.sync_head(uid, 'askcat') + 1, oid, 'askcat-import', time.time(), body)
+                sync_put(core, uid, op, id=oid, device='askcat-import')
         self._head()
 
     def _head(self, now=False):

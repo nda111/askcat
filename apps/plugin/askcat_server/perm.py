@@ -8,9 +8,7 @@ Nothing in a page it reads, or in what it writes, has a way in here.
 Asked, the answer waits (`may`), between two rounds with the model, so it holds no turn at it; for as long as a day. What's asked is a card with exactly what would be done, shown in every browser of the
 account; the first word given settles it. Gone with the answer: stopped, its chat deleted, its question edited, the browser that asked signed out."""
 import asyncio
-import contextlib
 import inspect
-import json
 import secrets
 import time
 
@@ -74,6 +72,8 @@ class Permits:
         self.refused: set = set()
         self.not_these: set = set()   # (of what must be asked about each time, what the person said no to: not asked again in this answer)
         self._one = asyncio.Lock()    # (a card at a time)
+        self.scopes = None            # (asked for with an agent's token: what it may do (agents.py); None: a browser)
+        self.each = False             # (asked each time, whatever is allowed for the chat: a question from another app (ask.py), never by itself)
 
     # ---------- as it stands now ----------
     def _record(self) -> dict | None:
@@ -96,7 +96,7 @@ class Permits:
     def how(self, tool) -> str:
         kind = tool.kind if tool.kind in KINDS else 'lasting'
         said = ruling(self.mode_now(), kind, of(self.core.db, self.uid)['most'], getattr(tool, 'stays', False))
-        if said == 'ask' and kind != 'lasting':
+        if said == 'ask' and kind != 'lasting' and not self.each:
             rec = self._record()
             if tool.name in (set(rec.get('allowed') or []) if rec else self.allowed):
                 return 'go'
@@ -113,6 +113,14 @@ class Permits:
         async with self._one:
             if (tool.name, what) in self.refused:
                 return 'no', 'The person said no to exactly this already. Do not try it again: answer from what you have, and say what you could not do.'
+            from .agents import blocks
+            if blocks(self.scopes, tool.kind):
+                # (the same words as /tools/call's and askcat-mcp's: what it needs, and where the person gets it. Kept with the answer, for the page to show)
+                from .apptools import needs_scope, refused_scope
+                if not any(x['tool'] == tool.name and x['said'] == 'scope' for x in self.said):
+                    self.said = [*self.said, {'tool': tool.name, 'what': what[:300], 'said': 'scope', 'needs': needs_scope(tool.kind)}][-30:]
+                    self.changed()
+                return 'no', refused_scope(tool.kind, tool.name) + ' Say what you would have done.'
             said = self.how(tool)
             if said == 'no':
                 return 'no', 'Not done: the person has chosen "Plan only". Put this in the plan instead, as a step.'
@@ -167,13 +175,19 @@ class Permits:
         return 'no', (('(From askcat) The person did not answer in time.' if say == 'late' else '(From askcat) The person said no to this.') + ' It was not run.' + (f' They said: "{words}"' if words else '')
                       + f'\n\nThe question: "{q}"\nNow answer it in {to}. Say first that you did not do this, as they did not allow it, then tell only what is above and what you already know. Do not try this again.')
 
+    def shut(self, tool: str, why: str, app: str):
+        """A tool of an app the admin keeps from the account ('admin'), or turned off ('off'): kept with the answer, once, for the page to say"""
+        if not any(x['tool'] == tool and x['said'] == why for x in self.said):
+            self.said = [*self.said, {'tool': tool, 'what': '', 'said': why, 'app': app}][-30:]
+            self.changed()
+
     def _flag(self):
         r = self.core.db.one('select off from askcat_access where user_id = ?', self.uid)
         return bool(r and r['off'])
 
     def answer(self, card: str, say: str, words: str = '') -> bool:
         """The person's word. False: settled already, or no such card"""
-        if not self.card or self.card['id'] != card or self._answer.done() or (say == 'chat' and self.card['kind'] == 'lasting'):
+        if not self.card or self.card['id'] != card or self._answer.done() or (say == 'chat' and (self.card['kind'] == 'lasting' or self.each)):
             return False
         if say == 'chat':
             self.allowed.add(self.card['tool'])
@@ -189,10 +203,6 @@ class Permits:
 
 
 def _put(core, uid: int, body: dict):
-    """A change to the account's chats, by the server, as any browser's"""
-    db = core.db
-    with db.all_or_nothing():
-        db.run('insert into sync_ops (user_id, app, seq, op_id, device, at, body) values (?, ?, ?, ?, ?, ?, ?)',
-               uid, 'askcat', core.sync_head(uid, 'askcat') + 1, secrets.token_hex(12), 'askcat-server', time.time(), json.dumps(body, separators=(',', ':')))
-    with contextlib.suppress(Exception):
-        core.notify([uid], 'head', {'app': 'askcat', 'head': core.sync_head(uid, 'askcat')})
+    """A change to the account's chats, by the server, as any browser's (corecat's sync_put: apptools.py)"""
+    from .apptools import sync_put
+    sync_put(core, uid, body)

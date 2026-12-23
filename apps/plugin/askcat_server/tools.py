@@ -126,16 +126,21 @@ def as_sent(messages: list, more: str) -> list:
     return [*messages, {'role': 'system', 'content': more.strip()}]
 
 
-async def rounds(ask, req: dict, visit: Visit, always: bool, permits, tools: list[Tool], again=lambda: None, placed=lambda: '', told=lambda: False, most: int = 0, sent=None):
+async def rounds(ask, req: dict, visit: Visit, always: bool, permits, tools: list[Tool], again=lambda: None, placed=lambda: '', told=lambda: False, most: int = 0, sent=None, closed=lambda name: None, narrow=None, pictures=None):
     """The answer's chunks, whatever rounds it takes. `ask(req)`: one round, the model's chunks (its turn in the queue taken and given back by it: none is held
     while the web, or the person's word, is waited for). `permits`: what may run (perm.py). `again`: told as another round begins. `placed`: what the tools of a
     round have put in the answer (shown.py), for its words there. `told`: the page tells the person itself what came of one (a drawing that failed): no words after it isn't an empty answer.
-    `most`: the rounds there may be, also with nothing more to be had from the web (a workspace's; 0: ROUNDS, and no more than the web's share lasts). `sent`: the messages as the model is sent them, with what askcat has to say last (as_sent)"""
+    `most`: the rounds there may be, also with nothing more to be had from the web (a workspace's; 0: ROUNDS, and no more than the web's share lasts). `sent`: the messages as the model is sent them, with what askcat has to say last (as_sent)
+    `closed(name)`: (why, what a model is told) of a tool it may not use here (an app's, kept from the account by the admin: 'admin'; turned off: 'off'), else None
+    `narrow`: what's left of the tools as a round begins (`.now(tools)`), and why one isn't (`.why(name)`): a loaded skill's allowed-tools (skills.py). Only ever fewer
+    `pictures`: how the pictures in the apps' tools' results are given to the model (apptools.Shown: `.after(results)`); None: not at all"""
     sent, longer, most = sent or as_sent, bool(most), most or ROUNDS
     messages, specs, total, noes, broken = list(req['messages']), [t.spec() for t in tools], {}, set(), False
     # (calls written as words: leaked.py. One read for certain is run, once; after that, and for one in doubt, an answer in words is asked for, once)
     speaks, read_one, again_, used, there, looked = spoken_of(visit.asked), False, False, False, False, False
     for n in range(most):
+        if narrow:
+            specs = [t.spec() for t in narrow.now(tools)]
         last = n == most - 1 or (visit.over() and not longer) or again_
         first = always and not visit.steps and not permits.refused and not again_  # (told to look: what it says without having isn't let out)
         # (it has searched and read nothing: an answer from the few lines of the results isn't let out; askcat reads for it, once)
@@ -235,8 +240,17 @@ async def rounds(ask, req: dict, visit: Visit, always: bool, permits, tools: lis
 
         async def run(call) -> str:
             t = named(call)
+            if not t and narrow and (got := narrow.as_tool(call['function']['name'])):  # (a skill's own name called as a tool: loaded as the skill)
+                t, call['function']['arguments'] = got[0], json.dumps(got[1])
+                call['function']['name'] = t.name
             if not t:
-                return 'There is no such tool. There are: ' + ', '.join(x.name for x in tools)
+                if narrow and (why_ := narrow.why(call['function']['name'])) and any(x.name == call['function']['name'] for x in tools):
+                    return why_
+                if shut := closed(call['function']['name']):  # (kept with the answer: the page says it, in the person's words; one held for the question isn't)
+                    if shut[0] in ('admin', 'off'):
+                        permits.shut(call['function']['name'], shut[0], shut[2])
+                    return shut[1]
+                return 'There is no such tool. There are: ' + ', '.join(x.name for x in (narrow.now(tools) if narrow else tools))
             try:
                 args = json.loads(call['function']['arguments'] or '{}')
             except ValueError:
@@ -254,7 +268,7 @@ async def rounds(ask, req: dict, visit: Visit, always: bool, permits, tools: lis
                 return why
             return await t.run(visit, args, may == 'once')
         # (its searches first, one after the other; then what else only reads, at the same time; then the rest, in its order)
-        named = lambda call: next((t for t in tools if t.name == call['function']['name'].split('.')[-1]), None)
+        named = lambda call: next((t for t in (narrow.now(tools) if narrow else tools) if t.name == call['function']['name'].split('.')[-1]), None)
         out = {}
         for a in asked:
             if a['function']['name'].endswith('web_search'):
@@ -271,4 +285,7 @@ async def rounds(ask, req: dict, visit: Visit, always: bool, permits, tools: lis
             yield chunk(new_id(), req['model'], {'askcat_placed': put})
         messages.append({'role': 'assistant', 'content': text, 'tool_calls': asked, **({'askcat_blocks': blocks} if blocks else {}),
                          **({'reasoning_content': thought} if thought and 'deepseek' in req['model'].lower() else {})})
-        messages += [{'role': 'tool', 'tool_call_id': a['id'], 'name': a['function']['name'], 'content': out[a['id']]} for a in asked]
+        notes, shown = pictures.after([(a['id'], a['function']['name'], getattr(out[a['id']], 'pictures', ())) for a in asked]) if pictures else ({}, None)
+        messages += [{'role': 'tool', 'tool_call_id': a['id'], 'name': a['function']['name'], 'content': (str(out[a['id']]) + notes.get(a['id'], '')) if isinstance(out[a['id']], str) else out[a['id']]} for a in asked]
+        if shown:  # (after all the round's results: a message of their pictures)
+            messages.append(shown)

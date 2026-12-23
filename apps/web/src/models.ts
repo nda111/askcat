@@ -10,7 +10,7 @@ type State = { loading: boolean; models: Model[]; providers: Provider[]; sources
   runWhy: RunWhy
   /** the account's own ChatGPT plan, as the server says (null: not said) */
   plan: Plan | null }
-const NO_SUITS: Suits = { set: {}, now: { draw: null, see: null, hear: null } }
+const NO_SUITS: Suits = { set: {}, now: { draw: null, see: null, hear: null, ask: null } }
 let s: State = { loading: false, models: [], providers: [], sources: [], failed: null, serverDefault: null, web: false, mode: 'read', most: 'all', changes: false, suits: NO_SUITS, runWhy: '', plan: null }
 const told = new Set<() => void>()
 const set = (patch: Partial<State>) => { s = { ...s, ...patch }; told.forEach((f) => f()) }
@@ -23,7 +23,8 @@ export async function refreshModels() {
   set({ loading: true })
   try {
     const [models, providers, server, plan] = await Promise.all([listModels(), listProviders(), serverInfo(), planNow().catch(() => null)])
-    if (mine === asking) set({ loading: false, models, providers, plan, sources: server.sources, serverDefault: server.default, web: !!server.web, mode: server.mode ?? 'read', most: server.most ?? 'all', changes: !!server.changes, suits: server.suits ?? NO_SUITS, runWhy: server.run === false ? (server.run_why || 'server') : '', failed: null })
+    // (models that embed are for /v1/embeddings: never a chat's)
+    if (mine === asking) set({ loading: false, models: models.filter((x) => !x.embedding), providers, plan, sources: server.sources, serverDefault: server.default, web: !!server.web, mode: server.mode ?? 'read', most: server.most ?? 'all', changes: !!server.changes, suits: server.suits ?? NO_SUITS, runWhy: server.run === false ? (server.run_why || 'server') : '', failed: null })
   } catch (e) {
     if (mine === asking) set({ loading: false, failed: (e as Error).message })
   }

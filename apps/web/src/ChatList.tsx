@@ -20,7 +20,8 @@ import { DbcatLogo } from '@corecat/ui/drive'
 import { downloadChat, saveChat } from './Export'
 import { useEffect } from 'react'
 import { openTrash } from './ui'
-import { ImportMark, toImportSettings } from './Import'
+import { toImportSettings } from './Import'
+import { FromMark } from './Apps'
 import { toast } from 'sonner'
 import { t } from './i18n'
 import { wordsOf } from './shows'
@@ -197,7 +198,7 @@ export function ChatList({ onPicked }: { onPicked?: () => void }) {
                         ? <><ChevronRight className={cn('-mr-1.5 -ml-1 !size-3.5 transition-transform duration-200', st.open && 'rotate-90')} />{n.branchOf ? <GitBranch /> : st.open ? <FolderOpen /> : <Folder />}</>
                         : n.fav ? <Star className="text-primary" /> : <MessageSquare />}
                       {label(n)}
-                      {n.from && <ImportMark from={n.from} />}
+                      {n.from && <FromMark from={n.from} />}
                       {c.busy[n.id] && <span className="bg-primary size-1.5 shrink-0 animate-pulse rounded-full" />}
                     </div>
                   </ActionMenu>

@@ -58,6 +58,9 @@ def chats_of(db, uid: int, sure: bool = False) -> dict:
                     rec[f] = c[f]
             if c.get('named'):
                 rec['named'] = True
+            for f in ('apps', 'reads', 'levels', 'mcp', 'skills', 'work'):  # (its menus and its workspace, as the web set them: the terminal app sends them with its questions, outside.py)
+                if k == 'chat' and c.get(f) is not None:
+                    rec[f] = c[f]
         elif k == 'autoname' and cid in data:
             data[cid]['auto'] = c.get('title')
         elif k == 'allow' and cid in data and isinstance(c.get('tool'), str):  # (a tool the person lets do as it will, in this chat: perm.py)

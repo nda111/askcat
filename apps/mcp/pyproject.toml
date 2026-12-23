@@ -1,0 +1,28 @@
+# askcat-mcp: an MCP server over an askcat server's doings, for any MCP client (OpenCode through `askcat code`, Claude Code, Codex CLI,
+# Gemini CLI, Goose, Claude Desktop…). It runs on the person's computer and asks the askcat server with an agent's token; nothing is kept here.
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "askcat-mcp"
+dynamic = ["version"]
+description = "An MCP server over askcat: ask the server's models, read and search your chats and memories, search the web"
+license = "AGPL-3.0-only"
+requires-python = ">=3.11"
+dependencies = ["mcp>=2.4,<3", "httpx>=0.28,<1"]
+
+[project.scripts]
+askcat-mcp = "askcat_mcp.server:main"
+
+[project.urls]
+Homepage = "https://askcat.ghyeok.com"
+Source = "https://github.com/nda111/askcat"
+
+# (the repository's one version, in its root package.json)
+[tool.hatch.version]
+path = "../../package.json"
+pattern = '"version":\s*"(?P<version>[^"]+)"'
+
+[tool.hatch.build.targets.wheel]
+packages = ["askcat_mcp"]

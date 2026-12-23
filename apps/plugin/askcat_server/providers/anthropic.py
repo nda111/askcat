@@ -120,7 +120,10 @@ class Anthropic(Provider):
             data = r.json().get('data') or []
         except (ValueError, AttributeError):
             raise ProviderError(502, f'{self.label} gave no list of models') from None
-        return [{'id': m['id'], 'name': m.get('display_name') or m['id']} for m in data if isinstance(m, dict) and m.get('id')]
+        # (max_input_tokens: how much it reads at once, where Anthropic says it)
+        return [{'id': m['id'], 'name': m.get('display_name') or m['id'],
+                 **({'context': m['max_input_tokens']} if isinstance(m.get('max_input_tokens'), int) and not isinstance(m['max_input_tokens'], bool) and m['max_input_tokens'] > 0 else {})}
+                for m in data if isinstance(m, dict) and m.get('id')]
 
     async def stream(self, req: dict):
         body = translate(req)

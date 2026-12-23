@@ -54,6 +54,19 @@ export function App() {
     return () => document.removeEventListener('visibilitychange', again)
   }, [connected])
   useEffect(() => { if (!compact) setDrawer(false) }, [compact])
+  // (#device or #device/CODE: a program's sign-in (askcat login) to approve, in Settings → Tokens for agents; the code taken out of the address)
+  useEffect(() => {
+    if (!connected) return
+    const look = () => {
+      const m = /^#device(?:\/([A-Za-z-]{1,12}))?$/.exec(location.hash)
+      if (!m) return
+      history.replaceState(history.state, '', `${location.pathname}${location.search}`)
+      openSettings(`device:${(m[1] ?? '').toUpperCase()}`)
+    }
+    look()
+    addEventListener('hashchange', look)
+    return () => removeEventListener('hashchange', look)
+  }, [connected])
   // (Ctrl+Shift+F: the panel's search, whatever has the focus; the panel in a drawer, that opened first, its search once it's there)
   const seek = useRef(false), toSearch = () => { const f = document.querySelector<HTMLInputElement>('#chat-search'); f?.focus(); f?.select() }
   useEffect(() => {

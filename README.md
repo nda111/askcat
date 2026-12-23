@@ -36,12 +36,62 @@ Open [askcat.ghyeok.com](https://askcat.ghyeok.com/) and connect your CSW Studio
 models, or add a key in Settings → My keys, and ask. A key comes from the provider's own site and is billed there. A ChatGPT plan
 (Plus, Pro) can be used too, by signing in with ChatGPT in Settings, where the server's admin allows it; a Claude or Gemini subscription can't.
 
+### In the terminal: `askcat`
+
+`askcat` is askcat's terminal app (one file for Linux, macOS or Windows, from the release). `askcat login` asks your server's address
+and shows a code: type it in askcat's Settings → Tokens for agents → Connect a device, where you see who asked and choose what it may do.
+It keeps a token for askcat alone, listed there to end it (`askcat logout` ends it too). `askcat login --password` signs in with your
+username and password instead, `--token` takes a token made in Settings.
+
+```sh
+askcat                      # a new chat, full screen; /help for keys and commands
+askcat -c                   # go on with your newest chat (made here or on the web)
+askcat -r                   # pick a chat to go on with (type to search)
+askcat ask -f notes.pdf "What does it say about cats?"
+askcat chats sleepy cats    # your chats with those words
+askcat open 3f2a…           # a chat, to go on with
+askcat models; askcat model ollama/qwen2.5:3b
+```
+
+On a terminal a chat is a full screen: the answer drawn as it's written (Markdown, code coloured in the terminal's own colours), the
+model's thinking and each tool it used folded to a line (Ctrl+O opens them), permission cards asked in the screen, and a message box
+with history, `@FILE` to attach and `/` commands (`/resume`, `/model`, `/mode`, `/apps`, `/skills`, `/files`, `/title`…). Into a pipe,
+or with `--plain`, it's lines in and out as before. It works over SSH and in tmux. The mouse wheel scrolls; a drag selects text and
+copies it as you let go, a double-click a word (by OSC 52, the terminal's clipboard: in tmux, with `set -g set-clipboard on`); Shift-drag
+is the terminal's own selection, and `/mouse` gives the mouse back to the terminal.
+
+Chats there are your askcat chats, the same as on the web, with the same web search, memory and permissions (asked in the terminal). A
+token allowed in a browser carries the provider keys, and the MCP servers' keys, opened there; one made with `--password` holds none (it uses the server's models).
+
+### Coding agents: `askcat code`
+
+`askcat code` starts [OpenCode](https://opencode.ai), [Claude Code](https://code.claude.com) or [Codex](https://github.com/openai/codex)
+(`--with opencode|claude|codex`; `--default` to choose the usual one) with askcat-mcp as its tools. None is bundled: one not installed,
+and `askcat code` prints its official install line. OpenCode and Codex run on your askcat models (Codex by the Responses API;
+`--own-model` keeps it on its own); Claude Code uses its own models and sign-in. askcat never touches their sign-in. Nothing of their settings is changed:
+askcat's part is given for that run only. `askcat code --print-setup` shows it.
+`askcat code --with opencode --web [--port 8096] [DIR]` starts OpenCode's web screen instead (`opencode serve`, on 127.0.0.1 only, with a
+password made for the run and printed once), to open from another computer through Tailscale serve, or to share with
+`opencode --server` in another terminal.
+
+### In other programs: askcat-mcp
+
+askcat-mcp is an MCP server over your askcat: ask your models, search and read your chats, read what askcat remembers, search the web
+through your server. Any MCP client can use it (Claude Code, Codex CLI, Gemini CLI, Goose, Claude Desktop…); it uses the sign-in of
+`askcat login`, or ASKCAT_SERVER and ASKCAT_TOKEN, and lists only the tools that token may use, marked so the client asks before one that
+changes something. Install it with `uv tool install askcat-mcp` (from the release's wheel), then, for
+example, `claude mcp add askcat -- askcat-mcp`. `askcat-mcp --http` serves it on this computer at `http://127.0.0.1:8737/mcp`. More:
+[docs/outwards.md](docs/outwards.md).
+
 ## What you can do
 
 - Chat with any model your keys reach (Claude, OpenAI including Codex, Gemini, …), or with the server's own, and see the answer as it's
   written. Your chats are kept on your server, the same in all your browsers.
 - Keep your keys on the server, locked with your vault. Each browser opens a key once with your vault password.
-- Use the same models from agents (Goose, OpenCode, Codex CLI) through the server's OpenAI-compatible endpoint, with a token of their own.
+- Use the same models from agents (Goose, OpenCode, Codex CLI) through the server's OpenAI-compatible endpoint (Chat Completions and
+  Responses), with a token of their own.
+- Embeddings from any embedding model the server or your providers have (`POST /api/askcat/v1/embeddings`, OpenAI's shape), and for
+  your other apps on the server (pdfcat's search, say). Embedding models are marked in `/v1/models` and never answer in chats.
 - Ask for a picture in any chat: the server's picture model draws it, and the chat goes on with its own model.
 - Chats exported from ChatGPT, Claude or another askcat imported, read by your server alone, each import in a group of its own; your chats exported, one as Markdown or all as one zip.
 - Charts and diagrams in the answer, some with sliders to try values, some in 3D to turn, drawn shut off from the page and the internet.
@@ -113,6 +163,10 @@ A model reads only so much of a chat at a time, its answer included. askcat asks
 [askcat]
 context = 16384
 ```
+
+When a chat grows past that, its oldest exchanges are summarised by the chat's own model, on the server, and the summary is read in their
+place (at most an eighth of the context). It's kept with the chat, made again only when more falls out, and the person can read it under
+the answer. If it can't be made, the oldest exchanges are left out, as the answer says.
 
 ### Several people asking at once
 
@@ -221,8 +275,10 @@ Ask, or report a problem, in the [issues](https://github.com/nda111/askcat/issue
 - `apps/plugin`: askcat's plugin for the server (`askcat-server`, Python). It holds the providers (OpenAI's Chat Completions and Anthropic's Messages), the
   keys, the server's own models, the chat API and the OpenAI-compatible endpoint (`/api/askcat/v1`).
 - `apps/web`: the chat (React, Vite). The plugin's wheel carries its build, for a server's own site.
-- `apps/mcp`, `apps/cli`: later.
-- `tests/`: `uv run python tests/test_plugin.py` (the plugin, with fake providers), `uv run python tests/test_files.py` (whose each file is, and what's
+- `apps/mcp`: askcat-mcp (Python, the official MCP SDK), stdio and streamable HTTP.
+- `apps/cli`: the terminal app `askcat` and `askcat code` (Rust): `cargo build --release` in it; `cargo test` for its own tests.
+- `tests/`: `uv run python tests/test_plugin.py` (the plugin, with fake providers), `uv run python tests/test_outwards.py` (askcat-mcp and the
+  terminal app against a real server, ports 8820–8823), `uv run python tests/test_files.py` (whose each file is, and what's
   ever deleted) and `uv run python tests/test_app.py` (the page
   in Chromium). A run keeps all its temporary files in one folder, and removes it and ends what it started, however it ends; `ASKCAT_KEEP_TMP=1` keeps the folder.
 

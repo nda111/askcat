@@ -113,7 +113,7 @@ def anthropic_like(request: httpx.Request):
     if request.headers.get('x-api-key') != FAKE_KEY:
         return httpx.Response(401, json={'type': 'error', 'error': {'type': 'authentication_error', 'message': 'invalid x-api-key'}})
     if request.url.path == '/v1/models':
-        return httpx.Response(200, json={'data': [{'id': 'claude-x', 'display_name': 'Claude X'}]})
+        return httpx.Response(200, json={'data': [{'id': 'claude-x', 'display_name': 'Claude X', 'max_input_tokens': 200000}]})
     body = json.loads(request.content)
     if any(t['name'] == 'web_search' for t in body.get('tools') or []):
         ASKED.append(body); text, calls = SCRIPT['f'](body['messages'], body)[:2]; n_, ev = 0, [('message_start', {'type': 'message_start', 'message': {'model': 'claude-x', 'usage': {'input_tokens': 7}}})]
@@ -321,7 +321,7 @@ def local(request):
         return httpx.Response(200, json={'models': [{'name': 'small-1', 'size': 123}]})
     if request.url.path == '/api/show':  # (what a model can do: big-2 sees pictures)
         name = json.loads(request.content)['model']
-        return httpx.Response(200, json={'model_info': {'fake.context_length': 16000 if name == 'small-1' else 131072}, 'capabilities': ['completion', 'tools', 'thinking'] if name.startswith('look') else ['completion', 'vision', 'audio', 'thinking'] if name == 'big-2' else ['completion', 'thinking'] if name == 'light-1' else ['completion']})
+        return httpx.Response(200, json={'model_info': {'fake.context_length': 16000 if name == 'small-1' else 131072}, 'capabilities': ['completion', 'tools', 'vision'] if name == 'look-eyes' else ['completion', 'tools', 'thinking'] if name.startswith('look') else ['completion', 'vision', 'audio', 'thinking'] if name == 'big-2' else ['completion', 'thinking'] if name == 'light-1' else ['completion']})
     if request.url.path == '/api/version':
         return httpx.Response(200, json={'version': '9.9.9'})
     return openai_like(request)
@@ -334,7 +334,11 @@ net.local_transport = httpx.MockTransport(native)
 DATA = pathlib.Path(tempfile.mkdtemp())
 CONFIG = '# the server\nname = "box"\n\n[askcat]\nollama_url = "http://ollama.test:11434"  # here\n\n[site]\nhub = "https://h.example"\n'
 (DATA / 'config.toml').write_text(CONFIG)
-c = TestClient(create_app(C.load(str(DATA))), follow_redirects=False, client=('127.0.0.1', 50000))
+# (with askcat, two made-up apps with tools, and one without: corecat 1.10's own registry and /api/<app>/_ask, as on a server)
+from corecat.plugin import App as _App
+NOTES_APP, SHEET_APP, OTHER_APP = _App('notes', '1.0.0', color=('#aa3300', '#ff8855')), _App('sheet-x', '1.0.0'), _App('other', '1.0.0')
+POST_APP = _App('postbox', '1.0.0', sync=True)  # (an app with a mailbox: its tool sends mail, task 43)
+c = TestClient(create_app(C.load(str(DATA)), apps=[plugin.app, NOTES_APP, SHEET_APP, OTHER_APP, POST_APP]), follow_redirects=False, client=('127.0.0.1', 50000))
 c.__enter__()  # (one event loop for all its requests, as a server has: a run waiting on a thread isn't ended with its request's)
 assert 'askcat' in c.get('/api/core/hello').json()['apps']
 assert Version(plugin.app.version) == Version(version), (plugin.app.version, version)  # (installed again since the version moved? uv sync)
@@ -363,6 +367,11 @@ assert c.post('/api/askcat/models', json={'secret': B1['X-Askcat-Secret']}).stat
 assert {m['id'] for m in c.get('/api/askcat/v1/models', headers=B2).json()['data']} == {'ollama/small-1', 'ollama/big-2', 'pictures/local'}
 assert any(r.url.host == 'ollama.test' and r.url.path == '/v1/models' for r in seen)  # (ollama_url: the installer's)
 srvd = c.get('/api/askcat/server').json(); assert srvd['default'] == 'ollama/big-2', srvd['default']  # (the first that sees pictures)
+# (/v1/models: the same default marked, for programs; each model's context window where it's known: the server's Ollama's as askcat has it, a provider's as it says, else none)
+v1 = {m['id']: m for m in c.get('/api/askcat/v1/models', headers=B1).json()['data']}
+assert [i for i, m in v1.items() if m.get('default')] == [srvd['default']], v1
+assert v1['claude/claude-x'].get('context_window') == 200000 and 'context_window' not in v1['oa/small-1'] and 'context_window' not in v1['pictures/local'], v1
+assert isinstance(v1['ollama/big-2'].get('context_window'), int) and v1['ollama/big-2']['context_window'] > 0, v1['ollama/big-2']
 srv = [{**s_, 'models': [{k: v for k, v in m.items() if k != 'no_tools'} for m in s_['models']]} for s_ in srvd['sources']]; assert all(m.get('no_tools') for m in srvd['sources'][0]['models']) and srvd['web'] is False; assert srv == [{'name': 'ollama', 'up': True, 'models': [{'id': 'big-2', 'name': 'big-2', 'vision': True, 'caps': ['completion', 'vision', 'audio', 'thinking'], 'input': ['text', 'image', 'audio'], 'output': ['text']},
                                                                     {'id': 'small-1', 'name': 'small-1', 'caps': ['completion'], 'input': ['text'], 'output': ['text']}]},
                                                                     {'name': 'pictures', 'up': True, 'models': [{'id': 'local', 'name': 'FLUX.2 klein 4B'}], 'image': True}], srv
@@ -609,13 +618,20 @@ def run_(messages, model='ollama/small-1', **more):
 def bare_(m):  # (a question as the person wrote it: the time put above it taken off)
     c_ = m.get('content')
     return {**m, 'content': __import__("re").sub(r'^\[Time: [^\]]*\]\n\n', '', c_)} if isinstance(c_, str) and m.get('role') == 'user' else {**m, 'content': c_[1:]} if isinstance(c_, list) and c_ and str(c_[0].get('text', '')).startswith('[Time: ') else m
-last_ = lambda: list(map(bare_, json.loads([r for r in seen if r.url.host == 'ollama.test' and r.url.path.endswith('/chat/completions')][-1].content)['messages']))
+last_ = lambda: list(map(bare_, json.loads([r for r in seen if r.url.host == 'ollama.test' and r.url.path.endswith('/chat/completions') and b'You keep the running summary' not in r.content][-1].content)['messages']))  # (an answer's: not a summary's, summary.py)
 talk = [m for n in range(12) for m in ({'role': 'user', 'content': f'question {n}'}, {'role': 'assistant', 'content': f'answer {n} ' + '가' * 900})]
+# (no summary to be had: summary.py's own test has those. Here, what's left out when there's none)
+async def _no_summary(*a): return None
+_write, plugin.summary.write = plugin.summary.write, _no_summary
 st = run_([{'role': 'system', 'content': 'Be kind.'}, *talk, {'role': 'user', 'content': 'the newest'}]); got = last_(); got = got[next(i for i, m in enumerate(got) if m['content'] == 'Be kind.'):]  # (the person's own settings before it)
 assert got[0] == {'role': 'system', 'content': 'Be kind.'} and got[1]['role'] == 'user' and got[-1]['content'] == 'the newest' and st['unread'] == 24 - (len(got) - 2) and 2 <= len(got) - 2 < 24 and (len(got) - 2) % 2 == 0, (st, len(got))
 # (it says it's too long all the same: more left out, and asked again; a question too long by itself, cut short in the middle)
 tok_, plugin.window.tokens = plugin.window.tokens, lambda m: max(1, tok_(m) // 5); st = run_([*talk, {'role': 'user', 'content': 'the newest'}]); plugin.window.tokens = tok_
 assert st['unread'] > 0 and not st['error'] and last_()[-1]['content'] == 'the newest', st
+plugin.summary.write = _write
+# (with one: the oldest exchanges summarised in their place, by the chat's model, the summary marked, the newest question whole)
+st = run_([{'role': 'system', 'content': 'Be kind.'}, *talk, {'role': 'user', 'content': 'the newest'}]); got = last_(); got = got[next(i for i, m in enumerate(got) if m['content'] == 'Be kind.'):]
+assert st['summed'] > 0 and not st['unread'] and got[1]['role'] == 'system' and got[1]['content'].startswith(plugin.summary.HEAD) and got[2]['role'] == 'user' and got[-1]['content'] == 'the newest' and len(got) - 2 == 2 * (12 - st['summed']) + 1, (st, len(got))
 st = run_([{'role': 'user', 'content': 'READ THIS ' + 'x' * 60000 + ' and say what it is'}]); assert st['clipped'] and not st['error'] and last_()[-1]['content'].startswith('READ THIS') and last_()[-1]['content'].endswith('say what it is') and 'left out here' in last_()[-1]['content'], st
 assert plugin.settings_file.KEYS['context'][0](32768) is None and plugin.settings_file.KEYS['context'][0]('32768') and plugin.settings_file.KEYS['context'][0](True) and plugin.settings_file.KEYS['context'][0](100) if hasattr(plugin, 'settings_file') else True
 os.environ.pop('ASKCAT_CONTEXT')
@@ -1020,6 +1036,152 @@ DID.clear(); rid = go_run('read', temp=True); card_(rid); c.post(f'/api/askcat/c
 # plan only: told so; no plan's word in the others
 SCRIPT['f'] = lambda m, b: ('1. Look.', []); ASKED.clear(); chat_at('pm', mode='plan'); over(go_run('plan', 'pm', 80)); assert 'Plan only' in ASKED[-1]['messages'][0]['content'] and kept_('pm', 'a80')['plan'] is True; ASKED.clear(); over(go_run('read', 'pm', 81)); assert 'Plan only' not in ASKED[-1]['messages'][0]['content'] and 'plan' not in kept_('pm', 'a81')
 late_, _light.LATE = _light.LATE, 0.1; quiet(); _light.LATE = late_  # (the small jobs for answers whose question never was)
+# ---------- the other apps' tools in askcat's chats (apptools.py over corecat 1.10's registry; two made-up apps) ----------
+from corecat import tools as SI
+from askcat_server import apptools as _apptools
+class _Reg:
+    """The made-up apps' tools, declared as an app's plugin does (App.tool), each call written down: (app, tool, args, by, lang)"""
+    calls: list = []
+    def tool(self, app, name, what, params=None, optional=(), kind='lasting', touches=None, card=None):
+        a = {'notes': NOTES_APP, 'sheet-x': SHEET_APP}[app]
+        def deco(fn):
+            def run(call): self.calls.append((app, name, call.args, call.by, call.lang)); return fn(call)
+            a.tool(name, what, params, optional, kind, touches, card=(lambda u, args, lang: card(u, args, lang)) if card else None)(run); return fn
+        return deco
+reg = _Reg(); NOTED = []
+@reg.tool('notes', 'find', 'Find notes by their words.', {'words': {'type': 'string'}}, kind='read', touches={'en': 'your notes', 'ko': '메모'})
+def _find(call):
+    if call.args['words'] == 'none': raise SI.ToolError('not-found', 'No note has those words. Try fewer.')
+    return [{'id': 'n1', 'title': f"About {call.args['words']}"}]
+@reg.tool('notes', 'add', 'Add a note.', {'title': {'type': 'string'}}, kind='change', touches={'en': 'your notes', 'ko': '메모'}, card=lambda u, a, lang: ('메모 추가: ' if lang == 'ko' else 'Add the note: ') + a['title'])
+def _add(call): NOTED.append(call.args['title']); return 'Added.'
+@reg.tool('sheet-x', 'look_up', 'Look up a cell.', {'cell': {'type': 'string'}}, kind='read')
+def _look(call): return f"{call.args['cell']} = 42"
+put_at_ = plugin.app.core.store.ingest(uid1, 'notes', b'The note says: cats nap at noon.', 'note.txt', type='text/plain')  # (notes's own: what its tools and its page may give)
+@reg.tool('notes', 'get', 'Get a note as a file.', {'id': {'type': 'string'}}, kind='read')
+def _get(call): return SI.Result(text='One file.', files=[SI.File(put_at_['id'], name='note.txt', type='text/plain', size=32)])
+tool_msgs = lambda: [x['content'] for x in ASKED[-1]['messages'] if x['role'] == 'tool']
+offered_names = lambda: {t['function']['name'] for t in ASKED[-1].get('tools') or []}
+# (the server's own models: each app Read only unless the chat sets it to All (task 43); set to All here, then tried below)
+assert 'small_tools' not in c.get('/api/askcat/admin').json()
+go_all = lambda *a, **k: go_run(*a, **{'app_levels': {'notes': 'all', 'sheet-x': 'all'}, **k})
+# turned on in the chat: a reading tool runs by itself, as the account and by askcat, its JSON to the model; the names never split back
+ASKED.clear(); reg.calls.clear(); SCRIPT['f'] = uses_(('notes_find', {'words': 'cats'}), ('sheet-x_look_up', {'cell': 'B2'})); st = over(go_all('read', apps=['notes', 'sheet-x']))
+assert not st['said'] and reg.calls == [('notes', 'find', {'words': 'cats'}, 'askcat', 'en'), ('sheet-x', 'look_up', {'cell': 'B2'}, 'askcat', 'en')] and tool_msgs() == ['[{"id":"n1","title":"About cats"}]\n\n(From askcat: 1 result.)', 'B2 = 42'], (reg.calls, tool_msgs())
+assert {'notes_find', 'notes_add', 'notes_get', 'sheet-x_look_up'} <= offered_names() and "tools of the person's apps on this server (notes, sheet-x)" in ASKED[-1]['messages'][0]['content']
+sys_ = ASKED[-1]['messages'][0]['content']; assert "Tools from the person's apps you can use in this chat:\n- notes_add: Add a note. (change)\n- notes_find: Find notes by their words. (read)\n- notes_get: Get a note as a file. (read)\n- sheet-x_look_up: Look up a cell. (read)\nAsked what tools you have" in sys_, sys_
+# (task 40) the chat's Apps changed between two questions: the next one told so, once; nothing for the first, nor with no change
+chat_at('ap'); q_ = lambda: next(m['content'] for m in reversed(ASKED[0]['messages']) if m['role'] == 'user'); SCRIPT['f'] = lambda m, b: ('Ok.', [])
+ASKED.clear(); over(go_all('read', 'ap', 90)); assert 'From askcat' not in q_()
+ASKED.clear(); over(go_all('read', 'ap', 91, apps=['sheet-x'])); assert 'Now on: sheet-x_look_up.' in q_() and "Earlier answers that said you couldn't are out of date" in q_() and 'do it\n\n[From askcat' in q_(), q_()
+ASKED.clear(); over(go_all('read', 'ap', 92, apps=['sheet-x'])); assert 'From askcat' not in q_()
+ASKED.clear(); over(go_all('read', 'ap', 93)); assert 'Now off: sheet-x_look_up.' in q_() and 'Now on' not in q_(), q_()
+# a change asks, in "Read by itself" (an app's tool never stays); its card: the app's own words in the question's language, the app, what it touches
+NOTED.clear(); SCRIPT['f'] = uses_(('notes_add', {'title': '고양이'})); rid = go_all('read', apps=['notes'], messages=[{'role': 'user', 'content': '메모해 줘'}]); a_ = card_(rid)
+assert a_['tool'] == 'notes_add' and a_['kind'] == 'change' and a_['what'] == '메모 추가: 고양이' and a_['also'] == {'app': 'notes', 'touches': '메모'} and not NOTED, a_
+says(rid, 'once'); st = over(rid); assert NOTED == ['고양이'] and st['said'][0]['said'] == 'once' and tool_msgs()[-1] == 'Added.'
+NOTED.clear(); SCRIPT['f'] = uses_(('notes_add', {'title': 'x'})); st = over(go_all('all', apps=['notes'])); assert NOTED == ['x'] and not st['said']  # ("All by itself": it goes)
+# not turned on: not offered, and not run; attached from (reads): its reading tools only
+ASKED.clear(); reg.calls.clear(); SCRIPT['f'] = uses_(('notes_find', {'words': 'cats'})); over(go_all('all')); assert not reg.calls and not offered_names() & {'notes_find'} and tool_msgs()[-1].startswith('There is no such tool')
+ASKED.clear(); SCRIPT['f'] = uses_(('notes_add', {'title': 'y'})); NOTED.clear(); over(go_all('all', reads=['notes'])); assert 'notes_find' in offered_names() and 'notes_add' not in offered_names() and not NOTED
+# wrong arguments: said to the model, nobody asked; a tool's own error, its words; a file in a result: read through it, its text to the model
+SCRIPT['f'] = uses_(('notes_add', {'name': 'z'})); rid = go_all('read', apps=['notes']); st = over(rid); assert not st['said'] and 'notes_add: No argument' in tool_msgs()[-1], tool_msgs()
+SCRIPT['f'] = uses_(('notes_find', {'words': 'none'})); over(go_all('read', apps=['notes'])); assert tool_msgs()[-1] == 'notes_find failed (not-found): No note has those words. Try fewer.'
+SCRIPT['f'] = uses_(('notes_get', {'id': 'n1'})); over(go_all('read', apps=['notes'])); assert tool_msgs()[-1].startswith('One file.\n\n[File: note.txt (text/plain, 32 bytes)]\nThe note says: cats nap') , tool_msgs()
+# the admin keeps the account from an app's tools: neither offered nor run, and the model told why (a token can't change it); the Apps menu says so
+assert c.put(f'/api/askcat/admin/accounts/{uid1}/apps', json={'apps': ['sheet-x']}).status_code == 200 and next(a for a in c.get('/api/askcat/admin').json()['accounts'] if a['id'] == uid1)['apps'] == ['sheet-x']
+ASKED.clear(); reg.calls.clear(); SCRIPT['f'] = uses_(('notes_find', {'words': 'cats'})); st = over(go_all('all', apps=['notes', 'sheet-x'])); assert st['said'] == [{'tool': 'notes_find', 'what': '', 'said': 'admin', 'app': 'notes'}] and not reg.calls and 'notes_find' not in offered_names() and 'sheet-x_look_up' in offered_names() and "admin has turned off the tools of notes for this account" in tool_msgs()[-1]
+menu_ = {a['name']: a for a in c.get('/api/askcat/apps').json()['apps']}; assert menu_['notes']['admin'] is True and 'admin' not in menu_['sheet-x'] and menu_['notes']['changes'] is True and menu_['notes']['reads'] == 2 and menu_['sheet-x']['changes'] is False, menu_
+c.put(f'/api/askcat/admin/accounts/{uid1}/apps', json={'apps': None}).raise_for_status(); assert 'admin' not in {a['name']: a for a in c.get('/api/askcat/apps').json()['apps']}['notes'] and c.put('/api/askcat/admin/accounts/999/apps', json={'apps': None}).status_code == 404
+# an app turned off on the server: nothing of it, and said so
+plugin.app.core.plugins.turn('notes', False)  # (the admin's)
+SCRIPT['f'] = uses_(('notes_find', {'words': 'cats'})); st = over(go_all('all', apps=['notes'])); assert st['said'] == [{'tool': 'notes_find', 'what': '', 'said': 'off', 'app': 'notes'}] and 'notes is turned off on this server' in tool_msgs()[-1] and 'notes' not in {a['name'] for a in c.get('/api/askcat/apps').json()['apps']}
+plugin.app.core.plugins.turn('notes', True)
+# (task 43) each app Read only or All: Read only by default on the server's own models; its change tools neither offered nor run, said in the system prompt
+ASKED.clear(); SCRIPT['f'] = lambda m, b: ('Ok.', []); over(go_run('read', apps=['notes', 'sheet-x']))
+sys_ = ASKED[-1]['messages'][0]['content']
+assert {'notes_find', 'notes_get', 'sheet-x_look_up'} <= offered_names() and 'notes_add' not in offered_names(), offered_names()
+assert '- notes_add:' not in sys_ and 'Set to Read only in this chat: notes. Only their tools that read are given' in sys_ and 'as in "notes: All"' in sys_ and "tools of the person's apps on this server (notes, sheet-x)" in sys_, sys_
+for words_ in ('add it in notes', 'use notes_add'):  # (naming the app changes nothing now)
+    ASKED.clear(); over(go_run('read', apps=['notes'], messages=[{'role': 'user', 'content': words_}])); assert 'notes_add' not in offered_names(), words_
+ASKED.clear(); over(go_run('read', apps=['notes'], app_levels={'notes': 'all'})); assert 'notes_add' in offered_names() and 'Read only' not in ASKED[-1]['messages'][0]['content']
+ASKED.clear(); over(go_run('read', apps=['notes'], app_levels={'notes': 'bogus'})); assert 'notes_add' not in offered_names()
+# called anyway: not done, the model told why; nothing kept for the page (no admin, no app off)
+NOTED.clear(); SCRIPT['f'] = uses_(('notes_add', {'title': 'x'})); st = over(go_run('all', apps=['notes'])); assert not NOTED and not st['said'] and 'notes is set to Read only in this chat' in tool_msgs()[-1], (st['said'], tool_msgs())
+# an outside provider's model: All by default; set to Read only, only the reading tools
+ASKED.clear(); SCRIPT['f'] = lambda m, b: ('Ok.', []); over(go_run('read', apps=['notes'], model='oa/small-1')); assert ASKED and 'notes_add' in offered_names() and 'Read only' not in ASKED[-1]['messages'][0]['content'], offered_names()
+ASKED.clear(); over(go_run('read', apps=['notes'], model='oa/small-1', app_levels={'notes': 'read'})); assert 'notes_add' not in offered_names() and 'notes_find' in offered_names()
+# set to All in the chat, and back: said once each, in task 40's note
+chat_at('nw'); SCRIPT['f'] = lambda m, b: ('Ok.', [])
+ASKED.clear(); over(go_run('read', 'nw', 100, apps=['notes'])); assert 'From askcat' not in q_() and 'notes_add' not in offered_names()
+ASKED.clear(); over(go_run('read', 'nw', 101, apps=['notes'], app_levels={'notes': 'all'})); assert 'notes is now set to All in this chat: its tools that change things are given too (notes_add).' in q_() and 'notes_add' in offered_names(), q_()
+ASKED.clear(); over(go_run('read', 'nw', 102, apps=['notes'], app_levels={'notes': 'all'})); assert 'From askcat' not in q_()
+ASKED.clear(); over(go_run('read', 'nw', 103, apps=['notes'], app_levels={'notes': 'read'})); assert 'notes is now set to Read only in this chat' in q_() and 'notes_add' not in offered_names(), q_()
+chat_at('nx')
+ASKED.clear(); over(go_run('read', 'nx', 110)); assert 'From askcat' not in q_()
+ASKED.clear(); over(go_run('read', 'nx', 111, apps=['notes'])); assert 'Now on: notes_find, notes_get. Earlier' in q_() and 'set to' not in q_(), q_()
+import base64 as _b64
+# (task 43) a picture in a result (corecat 1.10's Picture): to a model that sees, as image input after the results, its label beside it; never kept
+@reg.tool('notes', 'page', 'Show a page as a picture.', {'n': {'type': 'integer'}}, kind='read')
+def _page(call): return SI.Picture(PNG, 'image/png', f"Page {call.args['n']}")
+SCRIPT['f'] = uses_(('notes_page', {'n': 3}), then=lambda m: 'A page.'); ASKED.clear(); st = over(go_run('read', 'nx', 112, apps=['notes'], model='ollama/look-eyes'))
+last_ = ASKED[-1]['messages']; pic_ = last_[-1]
+assert tool_msgs()[-1] == '[Picture: Page 3 (image/png)]' and pic_['role'] == 'user' and 'Picture from notes_page: Page 3' in pic_['content'] and pic_['images'] == [_b64.b64encode(PNG).decode()], pic_  # (as Ollama takes it)
+assert _b64.b64encode(PNG).decode()[:40] not in json.dumps(ops_all()) and not st['said']
+# (one that doesn't take pictures: a line saying one came and wasn't shown)
+ASKED.clear(); over(go_run('read', apps=['notes']))
+assert "notes_page gave a picture (Page 3); this model can't see pictures, so it wasn't shown." in tool_msgs()[-1] and not any(m_.get('images') for m_ in ASKED[-1]['messages']), tool_msgs()
+# (to an outside program: base64, with its type and label)
+got_ = c.post('/api/askcat/tools/call', json={'name': 'notes_page', 'arguments': {'n': 2}}).json()
+assert got_['pictures'] == [{'type': 'image/png', 'label': 'Page 2', 'size': len(PNG), 'data': _b64.b64encode(PNG).decode()}] and got_['content'] == '', got_
+# ---------- the ask service: another app's page asking (ask.py, behind corecat's /api/<app>/_ask) ----------
+TOLD_ASK = []; _notify_ = plugin.app.core.notify
+def _told_ask(uids, kind, data=None):
+    if kind == 'ask' and data.get('app') == 'notes': TOLD_ASK.append((uids, kind, data))
+    return _notify_(uids, kind, data)
+plugin.app.core.notify = _told_ask
+c.put('/api/askcat/suits', json={'kind': 'ask', 'model': 'ollama/look-1'}).raise_for_status()
+assert c.get('/api/notes/_ask').json() == {'ready': True, 'model': 'ollama/look-1'}
+def ask_(frm='notes', **b): plugin._recent.clear(); r = c.post(f'/api/{frm}/_ask', json={'lang': 'en', **b}); return r.json() if r.status_code == 200 else r
+def ask_state(run, frm='notes'): return c.get(f'/api/{frm}/_ask/{run}').json()
+def ask_over(run): till(lambda: ask_state(run)['done'], 'the question answered'); return ask_state(run)
+c.put('/api/askcat/mode', json={'mode': 'all'}).raise_for_status()  # (the account's own: never in a question from an app)
+n_ops = len(ops_all()); NOTED.clear(); TOLD_ASK.clear(); SCRIPT['f'] = uses_(('notes_add', {'title': 'from the box'}), then=lambda m: 'Noted.')
+got_ = ask_(prompt='Note this down', context=[{'kind': 'text', 'text': 'Cats nap\nat noon', 'label': 'Selection', 'source': {'title': 'Cat facts', 'url': 'https://cats.example/'}}, {'kind': 'tabs', 'tabs': [{'title': 'Cats', 'url': 'https://cats.example/'}]}])
+rid, chat_ = got_['run'], got_['chat']; till(lambda: ask_state(rid)['card'] or ask_state(rid)['done'], 'a card'); s_ = ask_state(rid)
+assert s_['card']['tool'] == 'notes_add' and s_['card']['id'] and s_['chat'] == chat_ and not NOTED and 'ask' not in s_, s_
+# (in AskBox's shapes, corecat 1.11: the card's exact words as `text`, the tool as `name`; nothing under way: no `doing`; no error: none)
+assert s_['card']['text'] == s_['card']['what'] and s_['card']['text'] and s_['card']['name'] == 'notes_add' and s_['doing'] is None and s_['error'] is None, s_
+from askcat_server import ask as _ask_m
+assert _ask_m._doing([{'what': 'draw', 'by': 'x'}], None) == {'text': 'Drawing a picture'} and _ask_m._doing([], {'steps': [{'k': 'search', 'state': 'done'}, {'k': 'read', 'state': 'on'}]}) == {'text': 'Reading a page'} and _ask_m._doing([], {'steps': [{'k': 'search', 'state': 'done'}]}) is None
+assert c.post(f'/api/notes/_ask/{rid}/approve', json={'card': s_['card']['id'], 'say': 'chat'}).status_code == 400 and c.post(f"/api/other/_ask/{rid}/approve", json={'card': s_['card']['id'], 'say': 'once'}).status_code == 404 and c.get(f'/api/other/_ask/{rid}').status_code == 404
+assert c.post(f'/api/notes/_ask/{rid}/approve', json={'card': s_['card']['id'], 'say': 'once'}).json() == {'settled': True}; s_ = ask_over(rid); assert s_['text'] == 'Noted.' and NOTED == ['from the box'] and not s_['error'], s_
+till(lambda: any(o.get('k') == 'turn' and o['chat'] == chat_ and o['turn']['role'] == 'assistant' for o in ops_all()), 'the answer kept'); new_ = ops_all()[n_ops:]
+rec_c = next(o for o in new_ if o['k'] == 'chat' and o['id'] == chat_); q_ = next(o['turn'] for o in new_ if o['k'] == 'turn' and o['chat'] == chat_ and o['turn']['role'] == 'user')
+assert rec_c['from'] == {'app': 'notes', 'label': 'Selection'} and rec_c['title'] == 'Note this down' and rec_c['apps'] == ['notes'] and rec_c['mode'] == 'read' and any(o['k'] == 'place' and o['id'] == chat_ for o in new_), rec_c
+assert q_['content'] == 'Selection (from [Cat facts](https://cats.example/)):\n\n> Cats nap\n> at noon\n\nTabs:\n- [Cats](https://cats.example/)\n\nNote this down', q_
+assert TOLD_ASK and all(k == 'ask' and d['app'] == 'notes' and d['run'] == rid for _, k, d in TOLD_ASK), TOLD_ASK[:2]
+# asked on in the same chat: what was said before with it; allowed for the chat meanwhile (in askcat), still asked each time
+put({'k': 'allow', 'id': chat_, 'tool': 'notes_add', 'on': True}); ASKED.clear(); SCRIPT['f'] = uses_(('notes_add', {'title': 'again'}), then=lambda m: 'Again.')
+rid2 = ask_(prompt='And again', chat=chat_)['run']; till(lambda: ask_state(rid2)['card'] or ask_state(rid2)['done'], 'a card'); assert ask_state(rid2)['card']['tool'] == 'notes_add'
+h_ = [m['content'] for m in ASKED[0]['messages'][1:] if m['role'] in ('user', 'assistant')]; assert h_[0].endswith(q_['content']) and h_[1:] == ['Noted.', h_[2]] and h_[2].endswith('And again'), h_
+assert c.post(f'/api/notes/_ask/{rid2}/stop').status_code == 200; assert ask_over(rid2)['finish'] == 'stopped' and NOTED == ['from the box']
+assert ask_('other', prompt='x', chat=chat_).status_code == 404  # (another app's chat: not this one's to go on with)
+c.put('/api/askcat/mode', json={'mode': 'read'}).raise_for_status()
+# temporary (keep: false): nothing among the account's chats; asked on all the same, from memory
+n_ops = len(ops_all()); SCRIPT['f'] = lambda m, b: (f"Said {sum(x['role'] == 'user' for x in m)}.", []); t_ = ask_(prompt='Just now', keep=False); assert ask_over(t_['run'])['text'] == 'Said 1.'
+t2_ = ask_(prompt='And now', keep=False, chat=t_['chat']); assert ask_over(t2_['run'])['text'] == 'Said 2.' and t2_['chat'] == t_['chat'] and ask_state(t2_['run'])['chat'] == t_['chat']; _t.sleep(0.2); assert len(ops_all()) == n_ops
+# a picture put first, and a file the asking app may read: the picture one of askcat's own files in the chat; the file's text before the question (no node of its kept)
+pic_ = c.put('/api/notes/_ask/files', content=PNG, headers={'content-type': 'image/png'}).json()['file']; assert c.put('/api/other/_ask/files', content=b'x', headers={'content-type': 'text/plain'}).status_code == 415
+assert ask_('other', prompt='x', context=[{'kind': 'picture', 'file': pic_}]).status_code == 404  # (another app's picture)
+n_ops = len(ops_all()); SCRIPT['f'] = lambda m, b: ('Seen.', []); got_ = ask_(prompt='What is this?', context=[{'kind': 'picture', 'file': pic_, 'label': 'Region of page 3'}, {'kind': 'file', 'node': put_at_['id'], 'label': 'The note'}]); ask_over(got_['run'])
+q_ = next(o['turn'] for o in ops_all()[n_ops:] if o['k'] == 'turn' and o['turn']['role'] == 'user'); rec_c = next(o for o in ops_all()[n_ops:] if o['k'] == 'chat')
+assert q_['files'] == [{'node': pic_, 'name': 'Region of page 3', 'type': 'image/png', 'size': len(PNG), 'own': True}] and q_['content'] == 'The note:\n```\nThe note says: cats nap at noon.\n```\n\nWhat is this?' and put_at_['id'] not in json.dumps(q_), q_
+assert rec_c['model'] == 'ollama/big-2' and rec_c['from']['label'] == 'Region of page 3', rec_c  # (look-1 can't see: the account's picture-reading model)
+c.put('/api/askcat/suits', json={'kind': 'ask', 'model': 'off'}).raise_for_status(); assert c.get('/api/notes/_ask').json() == {'ready': False, 'why': 'no-model'}; c.put('/api/askcat/suits', json={'kind': 'ask', 'model': 'auto'}).raise_for_status()
+plugin._db().run('insert into askcat_access (user_id, off) values (?, 1) on conflict (user_id) do update set off = 1', uid1); assert c.get('/api/notes/_ask').json() == {'ready': False, 'why': 'account'}; plugin._db().run('update askcat_access set off = 0 where user_id = ?', uid1)
+assert c.get('/api/notes/_ask/run-nothing-here').status_code == 404
+plugin.app.core.notify = _notify_
 _perm.LOOK = was_; plugin._tell = tell_; _tools.TOOLS.clear(); _tools.TOOLS.update(real_tools); assert c.get('/api/askcat/server').json()['changes'] is True  # (a workspace's tools change things: test_workspace.py)
 WEB['https://one.example/a'] = f'<title>One</title><p>{LONG}</p>'; SCRIPT['f'] = simple
 # a site's icon, by way of the server: a picture by its bytes, whatever the site calls it
@@ -1302,6 +1464,15 @@ assert not plugin.app.core.db.one("select 1 from askcat_keys where holder like '
 # accounts apart
 c.post('/api/core/admin/users', json={'username': 'cat', 'password': PASSWORD}).raise_for_status()
 other = TestClient(c.app, follow_redirects=False, client=('127.0.0.1', 50001)); other.post('/api/core/login', json={'username': 'cat', 'password': PASSWORD}).raise_for_status()
+# (task 43) mail an app's tool sends while askcat runs it: "Sent with askcat" (corecat 1.11.0-dev.3 marks it from the running Call's `by`), whether the tool passes via=call.by or none
+@POST_APP.tool('send', 'Send a note by mail.', {'to': {'type': 'string'}, 'say_by': {'type': 'boolean'}}, kind='lasting')
+def _send(call): return call.core.mail_send(call.user['id'], 'postbox', call.args['to'], {'t': 'hi'}, 'a note', **({'via': call.by} if call.args.get('say_by') else {}))
+for by_ in (True, False):
+    got_ = c.post('/api/askcat/tools/call', json={'name': 'postbox_send', 'arguments': {'to': 'cat', 'say_by': by_}}).json(); assert 'error' not in got_, got_
+plugin.app.core.mail_send(uid1, 'postbox', 'cat', {'t': 'own'}, 'by the page')  # (not from a tool askcat ran: no mark)
+vias_ = [(json.loads(r['body'])['t'], r['via']) for r in plugin._db().q("select m.body, v.via from mail m left join mail_via v on v.mail_id = m.id where m.app = 'postbox' order by m.id")]
+assert vias_ == [('hi', 'askcat'), ('hi', 'askcat'), ('own', None)] and not hasattr(plugin.app.core.mail_send, 'askcat_via'), vias_  # (corecat's own mail_send: askcat wraps nothing)
+box_ = other.get('/api/postbox/mail').json()['mail']; assert sorted(x.get('via') or '' for x in box_) == ['', 'askcat', 'askcat'], box_  # (the mailbox says so)
 assert other.get('/api/askcat/providers', headers=B1).json()['providers'] == []
 assert other.post('/api/askcat/v1/chat/completions', json=ask, headers=B1).status_code == 404  # (oa is boss's)
 assert other.get(f"/api/askcat/providers/{oa['id']}/models", headers=B1).status_code == 404

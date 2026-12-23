@@ -5,7 +5,7 @@ import { ChoiceMenu, type Choice } from '@corecat/ui/components/choice-menu'
 import { Input } from '@corecat/ui/components/input'
 import { transitions } from '@corecat/ui/motion'
 import { cn } from 'cn'
-import { ChevronRight, ClipboardList, FolderCode, Hand, ShieldCheck, ShieldQuestion, Zap } from 'lucide-react'
+import { ChevronRight, ClipboardList, FolderCode, Hand, ShieldCheck, ShieldQuestion, ShieldX, Zap } from 'lucide-react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { useEffect, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import { toast } from 'sonner'
@@ -17,6 +17,8 @@ import { runOff, useModels } from './models'
 import { openFile } from './files'
 import { PackagesAsked } from './Packages'
 import { workAsk, workTool } from './Work'
+import { AppDot } from './Apps'
+import { openSettings } from './ui'
 
 const ICON = { ask: Hand, read: ShieldCheck, plan: ClipboardList, all: Zap } as const
 const WORD = { ask: 'modeAsk', read: 'modeRead', plan: 'modePlan', all: 'modeAll' } as const
@@ -32,7 +34,7 @@ export function useModes(): Choice<Mode>[] {
     return { value: x, label: t(WORD[x]), icon: <I className="size-4" />, hint: past ? t('modePast') : off ? hintNoRun(x, off) : t(HINT[x]), ...(past && { disabled: true }) }
   })
 }
-const toolName = (tool: string) => (tool === 'web_search' ? t('toolSearch') : tool === 'read_page' ? t('toolRead') : tool === 'draw_picture' ? t('toolDraw') : tool === 'remember' ? t('toolRemember') : tool === 'forget' ? t('toolForget') : workTool(tool) ?? tool)
+const toolName = (tool: string) => (tool === 'web_search' ? t('toolSearch') : tool === 'read_page' ? t('toolRead') : tool === 'draw_picture' ? t('toolDraw') : tool === 'remember' ? t('toolRemember') : tool === 'forget' ? t('toolForget') : tool === 'skill' ? t('toolSkill') : tool === 'change_skill' ? t('toolChangeSkill') : workTool(tool) ?? tool)
 
 export function ModePicker({ value, allowed, onChange, onTakeBack, unable, workspace }: { /** (no room for its own button) the chat's workspace, turned on and off here */ workspace?: { on: boolean; onChange: (on: boolean) => void }; value: Mode; /** tools allowed for the whole chat */ allowed: string[]; onChange: (to: Mode) => void; onTakeBack: (tool: string) => void; unable: boolean }) {
   const back = useMenuFocus(), modes = useModes(), I = ICON[value]
@@ -60,7 +62,7 @@ function Card({ chat, ref }: { chat: string; ref?: Ref<HTMLElement> }) {
   const here = useIsPresent(), box = useRef<HTMLElement | null>(null), [read, setRead] = useState(false), off = sent || !read || !here
   useEffect(() => { if (Date.now() - answeredAt < 3000) box.current?.focus({ preventScroll: true }); const timer = setTimeout(() => setRead(true), UNREAD); return () => clearTimeout(timer) }, [])
   const say = (what: 'once' | 'chat' | 'no') => {
-    if (off || (what === 'chat' && lasting)) return
+    if (off || (what === 'chat' && (lasting || ask.tool === 'change_skill'))) return
     // (the focus goes on to the next card, or else back to the message box)
     if (box.current?.contains(document.activeElement)) { answeredAt = Date.now(); if (matchMedia('(pointer: fine)').matches) document.getElementById('ask')?.focus({ preventScroll: true }) }
     setSent(true)
@@ -79,9 +81,10 @@ function Card({ chat, ref }: { chat: string; ref?: Ref<HTMLElement> }) {
       <div className="flex items-start gap-2.5" role="status">
         <ShieldQuestion className={cn('mt-0.5 size-4 shrink-0', lasting ? 'text-destructive' : 'text-primary')} />
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <p id={title} className="font-medium break-keep">{ask.tool === 'web_search' ? t('askSearch') : ask.tool === 'read_page' ? t(ask.what.includes('\n') ? 'askReadMany' : 'askRead') : ask.tool === 'draw_picture' ? t('askDraw') : ask.tool === 'remember' ? t('askRemember') : ask.tool === 'forget' ? t('askForget') : workAsk(ask.tool) ?? t('askTool', { tool: ask.tool })}</p>
+          <p id={title} className="font-medium break-keep">{ask.also?.mcp ? <span className="inline-flex items-center gap-1.5" data-ask-mcp={ask.also.mcp}>{t('askMcp', { name: ask.also.mcp })}</span> : ask.also?.app ? <span className="inline-flex items-center gap-1.5" data-ask-app={ask.also.app}><AppDot app={ask.also.app} />{t('askApp', { app: ask.also.app })}</span> : ask.tool === 'web_search' ? t('askSearch') : ask.tool === 'read_page' ? t(ask.what.includes('\n') ? 'askReadMany' : 'askRead') : ask.tool === 'draw_picture' ? t('askDraw') : ask.tool === 'remember' ? t('askRemember') : ask.tool === 'forget' ? t('askForget') : ask.tool === 'skill' ? t('askSkill') : ask.tool === 'change_skill' ? t('askChangeSkill') : workAsk(ask.tool) ?? t('askTool', { tool: ask.tool })}</p>
           {/* (whole, however long: what's allowed is exactly this) */}
-          <p data-ask-what="" tabIndex={0} dir="ltr" className={cn('bg-muted max-h-40 overflow-y-auto rounded-md px-2.5 py-1.5 [overflow-wrap:anywhere] whitespace-pre-wrap select-text', workAsk(ask.tool) && 'max-h-72 font-mono text-xs')}>{ask.what}</p>
+          <p data-ask-what="" tabIndex={0} dir="ltr" className={cn('bg-muted max-h-40 overflow-y-auto rounded-md px-2.5 py-1.5 [overflow-wrap:anywhere] whitespace-pre-wrap select-text', (workAsk(ask.tool) || ask.tool === 'change_skill') && 'max-h-72 font-mono text-xs')}>{ask.what}</p>
+ {ask.also?.touches && <p data-ask-touches="" className="text-muted-foreground text-xs break-keep">{t('askTouches', { touches: ask.also.touches })}</p>}
           {ask.also?.gpu && <p data-ask-gpu="" className="text-muted-foreground text-xs break-keep">{ask.also.gpus ? t('askGpus', { n: String(ask.also.gpus) }) : t('askGpu')}</p>}
           {ask.also?.packages && <PackagesAsked of={ask.also.packages} />}
           {!!ask.also?.files?.length && (
@@ -94,7 +97,8 @@ function Card({ chat, ref }: { chat: string; ref?: Ref<HTMLElement> }) {
       <Input value={words} onChange={(e) => setWords(e.target.value.slice(0, 1000))} placeholder={t('askWords')} aria-label={t('askWords')} data-ask-words="" autoComplete="off" className="h-8" disabled={sent} />
       <div className="flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="ghost" data-say="no" disabled={off} aria-keyshortcuts="3" onClick={() => say('no')}>{t('askNo')}</Button>
-        {!lasting && <Button size="sm" variant="outline" data-say="chat" disabled={off} aria-keyshortcuts="2" onClick={() => say('chat')}>{t('askChat')}</Button>}
+        {/* (a skill's change is asked about every time: no leave for the chat) */}
+        {!lasting && ask.tool !== 'change_skill' && <Button size="sm" variant="outline" data-say="chat" disabled={off} aria-keyshortcuts="2" onClick={() => say('chat')}>{t('askChat')}</Button>}
         <Button size="sm" data-say="once" disabled={off} aria-keyshortcuts="1" onClick={() => say('once')}>{t('askOnce')}</Button>
       </div>
       {(ask.tool === 'run' || ask.tool === 'install_packages') && <p data-ask-chat-means="" className="text-muted-foreground text-xs break-keep">{t(ask.tool === 'run' ? 'runChatMeans' : 'installChatMeans')}</p>}
@@ -103,10 +107,12 @@ function Card({ chat, ref }: { chat: string; ref?: Ref<HTMLElement> }) {
 }
 
 /** What the person was asked for an answer, and said: folded to a line */
-export function SaidList({ said }: { said: Said[] }) {
-  const [open, setOpen] = useState(false), no = said.filter((x) => x.said === 'no' || x.said === 'late').length
+export function SaidList({ said: all }: { said: Said[] }) {
+  const [open, setOpen] = useState(false), said = all.filter((x) => !NOT_ASKED.includes(x.said)), refused = all.filter((x) => NOT_ASKED.includes(x.said)), no = said.filter((x) => x.said === 'no' || x.said === 'late').length
+  if (!said.length) return <Refused refused={refused} />
   return (
     <div className="text-muted-foreground flex flex-col text-[0.87em]" data-said={said.length}>
+      <Refused refused={refused} />
       <button type="button" onClick={() => setOpen((x) => !x)} aria-expanded={open} data-said-toggle="" className="hover:text-foreground flex w-fit items-center gap-1 py-0.5 text-left transition-colors">
         <ShieldCheck className="size-3.5 shrink-0" /><span>{[said.length > no && t('saidYes', { n: String(said.length - no) }), no > 0 && t('saidNo', { n: String(no) })].filter(Boolean).join(' · ')}</span>
         <ChevronRight className={cn('size-3.5 shrink-0 transition-transform duration-200', open && 'rotate-90')} />
@@ -119,6 +125,25 @@ export function SaidList({ said }: { said: Said[] }) {
         )}
       </AnimatePresence>
     </div>
+  )
+}
+
+/** Not done, and nobody asked: not for the token of the program that asked (with where to get one that may), or kept from the account by the admin */
+const NOT_ASKED: Said['said'][] = ['scope', 'admin', 'off']
+function Refused({ refused }: { refused: Said[] }) {
+  if (!refused.length) return null
+  return (
+    <ul className="text-muted-foreground flex flex-col gap-0.5 text-[0.87em]" data-refused={refused.length}>
+      {refused.map((x, i) => (
+        <li key={i} className="flex min-w-0 flex-wrap items-center gap-x-1.5 py-0.5 break-keep" data-refused-why={x.said}>
+          <ShieldX className="size-3.5 shrink-0" />
+          {x.said === 'scope' ? <>
+            <span>{t('saidScope', { what: t(x.needs === 'lasting' ? 'saidScopeLasting' : 'saidScopeChange') })}</span>
+            <button type="button" data-to-tokens="" onClick={() => openSettings('tokens')} className="text-primary fades-underline rounded-xs outline-none">{t('saidScopeHow')}</button>
+          </> : <span>{t(x.said === 'admin' ? 'saidAdmin' : 'saidOff', { app: x.app ?? x.tool })}</span>}
+        </li>
+      ))}
+    </ul>
   )
 }
 

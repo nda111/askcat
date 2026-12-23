@@ -677,7 +677,8 @@ class ChatGPTPlan(Provider):
         for m in (data.get('models') if isinstance(data, dict) else None) or []:
             if isinstance(m, dict) and m.get('visibility') == 'list' and isinstance(m.get('slug'), str) and m['slug'] and '/' not in m['slug']:
                 out.append({'id': m['slug'], 'name': m.get('display_name') if isinstance(m.get('display_name'), str) and m['display_name'] else m['slug'],
-                            'input': ['text', 'image'], 'output': ['text'], 'plan': True})
+                            'input': ['text', 'image'], 'output': ['text'], 'plan': True,
+                            **({'context': m['context_window']} if isinstance(m.get('context_window'), int) and not isinstance(m['context_window'], bool) and m['context_window'] > 0 else {})})
         return out  # (in OpenAI's own order)
 
     async def stream(self, req: dict):

@@ -23,6 +23,9 @@ import { PlanSection } from './ChatGPTPlan'
 import { MemorySection } from './Memory'
 import { canTake, modelName, parts, refreshModels, useModels } from './models'
 import { MyGroups } from './Servers'
+import { TokensSection } from './Tokens'
+import { SkillsSection } from './Skills'
+import { McpSection } from './Mcp'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 
@@ -153,6 +156,7 @@ function SuitedModels() {
         {row('draw', 'suitDraw', m.models.filter((x) => isImageModel(x)))}
         {row('see', 'suitSee', m.models.filter((x) => !isImageModel(x) && canTake(x, ['image'])))}
         {row('hear', 'suitHear', m.models.filter((x) => !isImageModel(x) && canTake(x, ['audio'])))}
+        {row('ask', 'suitAsk', m.models.filter((x) => !isImageModel(x)))}
       </div>
     </Section>
   )
@@ -185,18 +189,23 @@ function TextSize() {
 
 export function SettingsDialog({ open, preset, onClose, admin }: { open: boolean; preset: string | null; onClose: () => void; admin: boolean }) {
   useEffect(() => { if (open) void refreshModels() }, [open])
+  // (opened at Tokens for agents: from what a chat couldn't do for want of a token's scope)
+  useEffect(() => { if (!open || preset !== 'tokens') return; const timer = setTimeout(() => document.getElementById('agent-tokens')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 250); return () => clearTimeout(timer) }, [open, preset])
   return (
     <Dialog open={open} onOpenChange={(now) => { if (!now) onClose() }}>
       <DialogContent id="settings" aria-describedby={undefined} className="flex max-h-[90dvh] flex-col sm:max-w-lg">
         <DialogHeader><DialogTitle>{t('settings')}</DialogTitle></DialogHeader>
         <ScrollArea firm slim className="-mx-6 min-h-0 flex-1"><div className="flex flex-col gap-7 px-6 pb-1">
           <PlanSection focus={preset === 'chatgpt'} />
-          <MyKeys key={preset ?? ''} preset={preset === 'chatgpt' ? null : preset} />
+          <MyKeys key={preset ?? ''} preset={preset === 'chatgpt' || preset === 'tokens' || preset?.startsWith('device:') ? null : preset} />
           <DefaultModel />
           <SuitedModels />
           <NewMode />
           <MemorySection />
           <AllowedPackages />
+          <SkillsSection />
+          <McpSection />
+          <TokensSection device={preset?.startsWith('device:') ? preset.slice(7) : null} />
           <ExportSection />
           <ImportSection />
           <TextSize />

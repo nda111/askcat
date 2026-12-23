@@ -555,6 +555,30 @@ class Box:
         with contextlib.suppress(ProcessLookupError):
             p.kill()
 
+    def install_npm(self, package: str, folder: Path, limits: Limits, stop: threading.Event | None = None) -> Out:
+        """An npm package (name@version) put in a folder of its own (an MCP server's: mcpbox.py), with the system's npm, its scripts never
+        run (--ignore-scripts): the network is on. Blocks: on a thread"""
+        stop = stop or threading.Event()
+        if not self.state.get('ok'):
+            return Out(why='failed', text='there is no sandbox on this server')
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        limits = replace(limits, seconds=max(limits.seconds, 600))
+        while not self._room.acquire(timeout=0.2):
+            if stop.is_set():
+                return Out(why='stopped')
+        began = time.monotonic()
+        try:
+            fds = [self._fd(seccomp(), 'filter')]
+            argv = [*self._scope(limits, limits.seconds + 20), *self._walls(fds[0], limits, str(folder), write=True, net=True), '--remount-ro', '/dev', '--remount-ro', '/', '--chdir', '/venv',
+                    '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'npm_config_cache', '/tmp/npm',
+                    '--', '/usr/bin/npm', 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev', '--prefix', '/venv', '--', package]
+            floor = lambda: 'room' if size_of(folder) > limits.packages or shutil.disk_usage(self.folder).free < 1 << 30 else ''
+            got = Words(lambda t: None)
+            code, said, why = self._watch(argv, fds, limits, limits.seconds, None, got, stop, floor)
+            return Out(code=code, why=why or ('' if code == 0 else 'failed'), text=plain(bytes(got.said) + said).strip(), ms=int((time.monotonic() - began) * 1000))
+        finally:
+            self._room.release()
+
     # ---------- packages ----------
     def resolve(self, packages: list[str], venv: Path, tell=lambda text: None, stop: threading.Event | None = None) -> tuple[list[str] | None, str]:
         """What installing these would bring, name==version each, nothing installed and no package fetched: uv reads PyPI's lists and what each wheel says it needs (so PyPI is told the names). (None, why): '' as it
@@ -584,8 +608,9 @@ class Box:
             return None, (m[1] if m else 'there is no such package')[:300]
         return None, ''
 
-    def install(self, packages: list[str], venv: Path, limits: Limits, tell=lambda text: None, stop: threading.Event | None = None) -> Out:
-        """Wheels from PyPI put in a chat's environment. Blocks: on a thread"""
+    def install(self, packages: list[str], venv: Path, limits: Limits, tell=lambda text: None, stop: threading.Event | None = None, links: str | None = None) -> Out:
+        """Wheels from PyPI put in a chat's environment (or an MCP server's: mcpbox.py). Blocks: on a thread. `links`: (tests) a folder of
+        wheels taken instead of PyPI's, with no network"""
         stop = stop or threading.Event()
         if not self.state.get('ok') or not (program := uv()):
             return Out(why='failed', text='uv, which installs packages, is not on this server' if self.state.get('ok') else 'there is no sandbox on this server')
@@ -606,7 +631,8 @@ class Box:
         def step(args, net, got):
             fds = [self._fd(seccomp(), 'filter'), self._fd((Path(__file__).parent / 'box_run.py').read_bytes(), 'run')]
             argv = [*self._scope(limits, limits.seconds + 20), *self._walls(fds[0], limits, str(venv), write=True, net=net), '--ro-bind-data', str(fds[1]), '/opt/run.py']
-            argv += ['--ro-bind', program, '/opt/uv', '--bind', str(cache), '/cache'] if net else []
+            argv += ['--ro-bind', program, '/opt/uv', '--bind', str(cache), '/cache'] if net or (links and args[:1] == ['/opt/uv']) else []
+            argv += ['--ro-bind', links, '/links'] if links and args[:1] == ['/opt/uv'] else []
             argv += ['--remount-ro', '/dev', '--remount-ro', '/', '--chdir', '/tmp', '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8', '--', *args]
             floor = lambda: 'room' if size_of(venv) > limits.packages or shutil.disk_usage(self.folder).free < 1 << 30 else ''
             code, said, why = self._watch(argv, fds, limits, limits.seconds, None, got, stop, floor)
@@ -615,8 +641,9 @@ class Box:
             code, said, why = step([py, '-I', '-S', '/opt/run.py', 'ready', '/venv', py], False, Words(tell))
             if code == 0 and not why:
                 # (--prefix and the plain Python, never the environment's: see above. Copies, as a file shared with the cache by a hard link would be everyone's)
-                code, said, why = step(['/opt/uv', 'pip', 'install', '--no-config', '--python', py, '--prefix', '/venv', '--only-binary', ':all:', '--index-url', INDEX, '--link-mode', 'copy', '--cache-dir', '/cache',
-                                        '--no-python-downloads', '--no-progress', '--color', 'never', '--', *packages], True, words := Words(tell))
+                where = ['--no-index', '--find-links', '/links'] if links else ['--index-url', INDEX]
+                code, said, why = step(['/opt/uv', 'pip', 'install', '--no-config', '--python', py, '--prefix', '/venv', '--only-binary', ':all:', *where, '--link-mode', 'copy', '--cache-dir', '/cache',
+                                        '--no-python-downloads', '--no-progress', '--color', 'never', '--', *packages], not links, words := Words(tell))
                 said = bytes(words.said) + said
             if code == 0 and not why:
                 code, more, why = step([py, '-I', '-S', '/opt/run.py', 'ready', '/venv', py], False, Words(tell))

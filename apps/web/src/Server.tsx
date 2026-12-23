@@ -21,8 +21,8 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useCompact } from './compact'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { setMost, type Mode,
-  adminView, cancelPull, deleteModel, pickModels, setPlanPolicy, type PlanPolicy, pulls as listPulls, restartServer, saveSettingsFile, searchLibrary, setAccess, setDefaultFor, setRpm, settingsFile, startPull, variantsOf,
+import { setAccountApps, setMost, type Mode,
+  adminView, cancelPull, deleteModel, pickModels, setMcpNet, setMcpOn, setMcpPrograms, setPlanPolicy, type PlanPolicy, pulls as listPulls, restartServer, saveSettingsFile, searchLibrary, setAccess, setDefaultFor, setEmbedModel, setRpm, settingsFile, startPull, variantsOf,
   type AdminView, type Found, type Pull, type SettingsFile, type Variant,
 } from './api'
 import { hub } from './hub'
@@ -32,6 +32,7 @@ import { ModelSearch } from './ModelSearch'
 import { WebServer } from './WebServer'
 import { CodeServer } from './CodeServer'
 import { OtherServers } from './Servers'
+import { AccountApps } from './Apps'
 import { Section } from './Settings'
 import { ChatGPTLogo } from './ChatGPTPlan'
 import { cn } from 'cn'
@@ -117,6 +118,8 @@ export function ServerDialog({ open, onClose }: { open: boolean; onClose: () => 
   const m = useModels()
   const saved = (p: Promise<unknown>) => p.then(() => { toast.success(t('savedSettings')); void load(); void refreshModels() }, fail)
   const ollama = v?.sources.find((x) => x.config)
+  // (the server's models that embed, by every source: /v1/embeddings' default is one of them)
+  const embedding = new Set((v?.sources ?? []).flatMap((x) => x.models.filter((m) => m.embedding).map((m) => `${x.name}/${m.id}`)))
   const have = new Set(v?.ollama.models.map((m) => m.name) ?? [])
   const remove = async (name: string) => {
     if (await confirm({ title: t('deleteModelTitle', { name }), text: t('deleteModelText'), ok: t('deleteModel'), danger: true })) void saved(deleteModel(name))
@@ -160,8 +163,17 @@ export function ServerDialog({ open, onClose }: { open: boolean; onClose: () => 
             {v.ollama.models.length > 0 && (
               <label className="mt-1 flex items-center justify-between gap-3 text-sm"><span>{t('defaultForAll')}</span>
                 <Select label={t('defaultForAll')} value={v.ollama.models.some((m) => `ollama/${m.name}` === v.default_model) ? v.default_model! : ''} className="h-8"
-                  options={[{ value: '', label: t('defaultAuto') }, ...v.ollama.models.map((m) => ({ value: `ollama/${m.name}`, label: m.name }))]}
+                  options={[{ value: '', label: t('defaultAuto') }, ...v.ollama.models.filter((m) => !embedding.has(`ollama/${m.name}`)).map((m) => ({ value: `ollama/${m.name}`, label: m.name }))]}
                   onChange={(x) => void saved(setDefaultFor(x || null))} />
+              </label>
+            )}
+            {embedding.size > 0 && (
+              <label className="mt-1 grid gap-1 text-sm" id="embed-model">
+                <span className="flex items-center justify-between gap-3"><span>{t('embedModel')}</span>
+                  <Select label={t('embedModel')} value={v.embed_model && embedding.has(v.embed_model) ? v.embed_model : ''} className="h-8"
+                    options={[{ value: '', label: t('embedModelAuto') }, ...[...embedding].map((id) => ({ value: id, label: id }))]}
+                    onChange={(x) => void saved(setEmbedModel(x || null))} /></span>
+                <span className="text-muted-foreground text-xs">{t('embedModelHint')}</span>
               </label>
             )}
             <Button variant={searching ? 'secondary' : 'outline'} size="sm" className="mt-1 justify-self-start" id="open-search" onClick={() => setSearching(true)}><Search />{t('getModel')}</Button>
@@ -204,11 +216,28 @@ export function ServerDialog({ open, onClose }: { open: boolean; onClose: () => 
         <label className="flex items-center justify-between gap-3 text-sm"><span>{t('perMinute')}</span>
           <NumberInput label={t('perMinute')} value={v.rpm} min={0} max={10000} onChange={(n) => void saved(setRpm(n))} />
         </label>
+        {v.mcp && (
+          <label className="flex items-start gap-2 text-sm" id="mcp-on"><Checkbox className="mt-0.5" checked={v.mcp === 'on'} onCheckedChange={(c) => void saved(setMcpOn(c ? 'on' : 'off'))} />
+            <span className="grid gap-0.5"><span>{t('mcpAdminOn')}</span><span className="text-muted-foreground text-xs break-keep">{t('mcpAdminOnText')}</span></span>
+          </label>
+        )}
+        {v.mcp === 'on' && v.mcp_stdio && (
+          <label className="flex items-start gap-2 text-sm" id="mcp-stdio"><Checkbox className="mt-0.5" checked={v.mcp_stdio === 'on'} onCheckedChange={(c) => void saved(setMcpPrograms(c ? 'on' : 'off'))} />
+            <span className="grid gap-0.5"><span>{t('mcpAdminStdio')}</span><span className="text-muted-foreground text-xs break-keep">{t('mcpAdminStdioText')}</span></span>
+          </label>
+        )}
+        {v.mcp === 'on' && v.mcp_stdio === 'on' && (
+          <label className="grid gap-1 pl-6 text-xs" id="mcp-stdio-net"><span className="text-muted-foreground">{t('mcpAdminNet')}</span>
+            <Input defaultValue={(v.mcp_stdio_net ?? []).join(', ')} placeholder={t('mcpAdminNetHint')} aria-label={t('mcpAdminNet')} className="h-8 font-mono" autoComplete="off" spellCheck={false}
+              onBlur={(e) => { const to = e.target.value.split(/[\s,]+/).filter(Boolean); if (to.join(',') !== (v.mcp_stdio_net ?? []).join(',')) void saved(setMcpNet(to)) }} />
+          </label>
+        )}
         <ul className="flex flex-col divide-y rounded-lg border">
           {v.accounts.map((a) => (
             <li key={a.id} className="flex items-center gap-2 px-3 py-2 text-sm" data-account={a.username}>
               <span className="min-w-0 flex-1 truncate">{a.name || a.username} <span className="text-muted-foreground text-xs">@{a.username}</span></span>
               {(m.web || m.changes) && <Select label={t('modeMost')} value={a.most} options={(['ask', 'read', ...(m.changes || a.most === 'all' ? ['all'] : [])] as Mode[]).map((x) => ({ value: x, label: x === 'all' ? t('modeNoLimit') : x === 'ask' ? t('modeAsk') : t('modeRead') }))} onChange={(to) => void saved(setMost(a.id, to))} className="h-7 text-xs" />}
+              <AccountApps apps={a.apps} all={v.tool_apps ?? []} onChange={(to) => void saved(setAccountApps(a.id, to))} />
               <label className="flex items-center gap-2 text-xs"><Checkbox checked={!a.off} onCheckedChange={(c) => void saved(setAccess(a.id, !c, a.rpm))} />{t('accountOn')}</label>
             </li>
           ))}

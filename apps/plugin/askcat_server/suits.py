@@ -9,7 +9,7 @@ import time
 
 from . import edit, made
 
-KINDS = ('draw', 'see', 'hear')    # (making pictures; seeing them; hearing sound)
+KINDS = ('draw', 'see', 'hear', 'ask')    # (making pictures; seeing them; hearing sound; answering questions from the other apps' pages (ask.py))
 TAKES = {'see': 'image', 'hear': 'audio'}
 SCHEMA = """
 create table if not exists askcat_suits (
@@ -34,6 +34,8 @@ def by_itself(sources: list[dict], default: str | None, kind: str) -> str | None
     """The server's own for a kind: the server's default if it takes it, else the first that does"""
     if kind == 'draw':
         return next((f"{s['name']}/{m['id']}" for s in sources if s.get('image') and s.get('up') for m in s['models']), None)
+    if kind == 'ask':  # (the server's default model, as a new chat's)
+        return default
     can = [f"{s['name']}/{m['id']}" for s in sources if not s.get('image') for m in s['models'] if TAKES[kind] in (m.get('input') or (['image'] if m.get('vision') else []))]
     return default if default in can else next(iter(can), None)
 

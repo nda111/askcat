@@ -50,6 +50,16 @@ const charts: Plugin = {
 // What others wrote that's in the page: each package it's made of, with its licence (as dbcat's), for About's "Open source used"
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 type Package = { name: string; version: string; license?: string; dependencies?: Record<string, string> }
+
+// (one copy of each of corecat's packages: one in apps/web/node_modules is what the page is built with, whatever the root's is. npm puts
+// one there when the root's was installed by hand (a dev build of corecat's, `npm install --no-save`): the version package.json names, beside
+// it. The page was then quietly built on that older corecat, and its menus gave the focus back as 1.8.0's did (task 43). So it's refused)
+for (const name of ['ui', 'client']) {
+  const inner = here(`node_modules/@corecat/${name}/package.json`), outer = here(`../../node_modules/@corecat/${name}/package.json`)
+  const version = (p: string) => (JSON.parse(readFileSync(p, 'utf8')) as Package).version
+  if (existsSync(inner) && existsSync(outer) && version(inner) !== version(outer))
+    throw new Error(`two copies of @corecat/${name}: ${version(outer)} in node_modules and ${version(inner)} in apps/web/node_modules, which the page would be built with. Remove apps/web/node_modules/@corecat (or install the one you mean in both)`)
+}
 const notices = new Map<string, string>()
 function note(dir: string, name: string) {
   let at = dir
@@ -70,7 +80,10 @@ notices.set('ui-fonts', [['archivo', 'Archivo: Latin letters'], ['pretendard', '
 // (not in the page nor in askcat's wheel: installed with it, from PyPI, to install a workspace's packages)
 notices.set('uv', `uv (MIT OR Apache-2.0): installed beside askcat's server part, unchanged; https://github.com/astral-sh/uv\n\n${readFileSync(here('../plugin/uv-LICENSE-MIT.txt'), 'utf8').trim()}`)
 const told = `THIRD-PARTY NOTICES\n\naskcat is made with the software below, each under its own licence.\naskcat's own licence is another: the GNU Affero General Public License, version 3 (the file LICENSE).\nThis file is written by the build (apps/web/vite.config.ts).\n\n${[...notices].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, text]) => text || []).join(`\n\n${'-'.repeat(80)}\n\n`)}\n`
-for (const to of [here('../../THIRD_PARTY_NOTICES.txt'), here('public/licenses.txt')]) if (!existsSync(to) || readFileSync(to, 'utf8') !== told) writeFileSync(to, told)
+// (then the terminal app's Rust crates, as tools/crate_notices.py wrote them from apps/cli/Cargo.lock)
+const crates = existsSync(here('../cli/THIRD_PARTY_CRATES.txt')) ? readFileSync(here('../cli/THIRD_PARTY_CRATES.txt'), 'utf8') : ''
+const toldAll = crates ? `${told}\n${'='.repeat(80)}\n\n${crates}` : told
+for (const to of [here('../../THIRD_PARTY_NOTICES.txt'), here('public/licenses.txt')]) if (!existsSync(to) || readFileSync(to, 'utf8') !== toldAll) writeFileSync(to, toldAll)
 
 export default defineConfig({
   define: { __TEST__: JSON.stringify(TEST), __VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version), __BUILT__: JSON.stringify(new Date().toISOString()) },
