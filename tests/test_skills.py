@@ -29,6 +29,9 @@ def ok(what, yes, more=''):
 meta, body, problems = S.parse('---\nname: pdf-tidy\ndescription: >\n  Tidies PDFs.\n  Use for PDFs.\nlicense: MIT\nmetadata:\n  author: me\n  version: "1.0"\nallowed-tools: Bash(git:*) Read\n---\n# Steps\nDo it.\n')
 ok('the frontmatter read: a folded description, a map, allowed-tools', meta == {'name': 'pdf-tidy', 'description': 'Tidies PDFs. Use for PDFs.', 'license': 'MIT', 'metadata': {'author': 'me', 'version': '1.0'}, 'allowed-tools': 'Bash(git:*) Read'} and body == '# Steps\nDo it.\n' and not problems, meta)
 ok('allowed-tools as a list', S.tools_named(meta) == ['Bash(git:*)', 'Read'])
+# (an app skill's allowed-tools, as corecat 1.12.0 final's meta has it: the text written; a list's lines kept, a folded value one line)
+ok("corecat's meta read as a SKILL.md's frontmatter is", [S.tools_named({'allowed-tools': S.from_meta(v)}) for v in ('Bash(git:*) Read', '- notes_find\n- Read', '[notes_find, "web_search"]', '', 'a\nb')]
+   == [['Bash(git:*)', 'Read'], ['notes_find', 'Read'], ['notes_find', 'web_search'], None, ['a', 'b']])
 ok('it checks out, in its own folder', S.check(meta, 'pdf-tidy') == [])
 ok('not in another', S.check(meta, 'other') and 'folder' in S.check(meta, 'other')[0])
 for bad in ('-a', 'a-', 'a--b', 'A', 'a_b', 'x' * 65, ''):
@@ -108,7 +111,7 @@ def till(what, yes, most=30):
     return got
 
 # ---------- made and changed in Settings ----------
-ok('none yet, and on in new chats by default', A('GET', '/skills').json() == {'skills': [], 'new_chats': 'all'})
+ok('none yet, and on in new chats by default (no app here has skills)', A('GET', '/skills').json() == {'skills': [], 'new_chats': 'all', 'apps': []}, A('GET', '/skills').json())
 r = A('PUT', '/skills/one/pdf-tidy', json={'text': md('pdf-tidy', 'Tidies PDFs: use it for a messy PDF.'), 'new': True})
 ok('one made', r.status_code == 200 and r.json()['name'] == 'pdf-tidy' and r.json()['paths'] == [{'path': 'SKILL.md', 'size': len(md('pdf-tidy', 'Tidies PDFs: use it for a messy PDF.')), 'script': False}], r.text)
 folder = W.folder_of(core, uid, 'skills', 'pdf-tidy')
@@ -289,6 +292,45 @@ ok('it says how to get more permission, as askcat\'s refusals do', 'Settings →
 cli = (Path(__file__).parent.parent / 'apps/cli/src/code.rs').read_text()
 ok('the one askcat code puts is the same file', 'include_str!("../../plugin/askcat_server/bundled/csw-studio/SKILL.md")' in cli)
 
+# ---------- next-49: skills as "/" commands (slash.py): askcat's built-ins, the person's own, made, copied, run ----------
+from askcat_server import slash as SL
+user_ = db.one('select * from users where id = ?', uid)
+menu_ = SL.listed(core, user_, 'askcat', None, None, 'ko')
+ok("askcat's built-ins in its own \"/\" list, in Korean; tidy-chats only in askcat", {'summarize', 'translate', 'explain', 'polish', 'tasks', 'tidy-memories', 'tidy-chats'} <= {x['name'] for x in menu_}
+   and next(x for x in menu_ if x['name'] == 'summarize')['title'] == '요약' and next(x for x in menu_ if x['name'] == 'summarize')['source'] == 'builtin'
+   and 'tidy-chats' not in {x['name'] for x in SL.listed(core, user_, 'pdfcat', [], None, 'en')} and 'summarize' in {x['name'] for x in SL.listed(core, user_, 'pdfcat', [], None, 'en')}, menu_)
+ok('found by its Korean title, and by letters in order', SL.listed(core, user_, 'askcat', None, '번역', 'ko')[0]['name'] == 'translate' and SL.listed(core, user_, 'askcat', None, 'smz', 'en')[0]['name'] == 'summarize')
+ok('an English name from a Korean title, else skill-<n>', SL.slug('Odd pages only') == 'odd-pages-only' and SL.slug('홀수 쪽만') == 'skill-1' and SL.slug('x', {'x'}) == 'x-2')
+r = A('POST', '/slash/save', json={'name': '홀수', 'title': 'Odd pages', 'title_ko': '홀수 쪽', 'about': 'Odd pages into a new one', 'needs': 'document', 'prompt': 'Take the odd pages of {document}. {input}'})
+ok('made in the editor: a bad name made English from the title, said so', r.status_code == 200 and r.json() == {'name': 'odd-pages', 'renamed': True}, r.text)
+all_ = {x['key']: x for x in A('GET', '/slash').json()['skills']}
+ok('... listed as mine, in the same Agent Skills folder (a SKILL.md with metadata)', all_['odd-pages']['source'] == 'mine' and all_['odd-pages']['needs'] == 'document' and 'odd-pages' in [x['name'] for x in S.listed(core, uid)], all_.get('odd-pages'))
+ok('needs: not in a window whose context gives no document', 'odd-pages' not in {x['name'] for x in SL.listed(core, user_, 'pdfcat', [], None, 'en')} and 'odd-pages' in {x['name'] for x in SL.listed(core, user_, 'pdfcat', ['document'], None, 'en')})
+ok('pinned first', A('PUT', '/slash/marks', json={'key': 'odd-pages', 'pinned': True}).status_code == 200 and SL.listed(core, user_, 'askcat', ['document'], None, 'en')[0]['name'] == 'odd-pages')
+ok('turned off: not in "/"', A('PUT', '/slash/marks', json={'key': 'askcat:polish', 'on': False}).status_code == 200 and 'polish' not in {x['name'] for x in SL.listed(core, user_, 'askcat', None, None, 'en')})
+r = A('POST', '/slash/copy', json={'key': 'askcat:summarize'}).json(); all_ = {x['key']: x for x in A('GET', '/slash').json()['skills']}
+ok('a built-in copied to change: the copy hides it, knows where it came from', r == {'name': 'summarize'} and 'askcat:summarize' not in all_ and all_['summarize']['copy_of'] == 'askcat:summarize' and not all_['summarize'].get('newer'), r)
+ok('... back to the built-in', A('POST', '/slash/reset', json={'name': 'summarize'}).json() == {'builtin': 'askcat:summarize'} and 'askcat:summarize' in {x['key'] for x in A('GET', '/slash').json()['skills']})
+pv = A('POST', '/slash/preview', json={'text': '---\nname: 할일\ndescription: Lists tasks.\nmetadata:\n  title: My tasks\n---\nList the tasks in {selection}.\n'}).json()
+ok('a file to install previewed: its name made English, its prompt whole', pv['name'] == 'my-tasks' and pv['renamed'] and not pv['problems'] and 'List the tasks' in pv['skill']['body'], pv)
+ok('... installed', A('POST', '/slash/install', json={'text': '---\nname: 할일\ndescription: Lists tasks.\nmetadata:\n  title: My tasks\n---\nList the tasks in {selection}.\n'}).json() == {'name': 'my-tasks'})
+ok('... deleted and brought back', A('DELETE', '/skills/one/my-tasks').status_code == 200 and A('POST', '/slash/restore', json={'name': 'my-tasks'}).json() == {'name': 'my-tasks'} and S._folder(core, uid, 'my-tasks'))
+ok('filled: what is open named, {input} what was typed', SL.expand({'body': 'Take the odd pages of {document}. {input}'}, 'as A4', {'document': 'the document open here ("Cats.pdf")'}) == 'Take the odd pages of the document open here ("Cats.pdf"). as A4'
+   and SL.typed('/odd-pages as A4') == ('odd-pages', 'as A4') and SL.typed('/ 아니') is None)
+plugin._recent.clear(); ASKED.clear(); at_[0] += 10; SCRIPT['f'] = lambda m: ('Done.', []); rid = 'run-' + secrets.token_hex(6)
+A('POST', '/chat', json={'model': 'ollama/m', 'run': rid, 'messages': [{'role': 'user', 'content': '/odd-pages as A4'}], 'web': 'off', 'temp': True}).raise_for_status(); over(rid)
+ok('typed "/odd-pages as A4" in askcat\'s chat box: the model asked its prompt, filled', any('Take the odd pages of . as A4' in str(m.get('content')) for m in ASKED[0]['messages'] if m['role'] == 'user'), [m.get('content') for m in ASKED[0]['messages'] if m['role'] == 'user'][-1:])
+ok('... and it was used last (the menu\'s order)', SL._marks(db, uid)['odd-pages']['used'])
+ok("askcat's tools: an outside program's token only reads and runs them", [t.name for t in SL.tools(core, user_, 'en', False)] == ['list_skills', 'read_skill', 'run_skill']
+   and [t.name for t in SL.tools(core, user_, 'en', True)][3:] == ['make_skill', 'edit_skill', 'set_skill', 'delete_skill'] and next(t for t in SL.tools(core, user_, 'en', True) if t.name == 'set_skill').light)
+
 c.__exit__(None, None, None)
 gh.shutdown()
+# ---------- task 57: an app skill's names in the page's language (its SKILL.md metadata, as corecat 1.12.0 passes it) ----------
+got = S.shown_as('title: Organize the library\ntitle-ko: 서재 정리\ndescription-ko: "참고문헌을 정리해요"\nauthor: bibcat')
+ok('metadata lines: title, title-<lang>, description-<lang>; other keys and quotes left out', got == {'title': 'Organize the library', 'titles': {'ko': '서재 정리'}, 'descriptions': {'ko': '참고문헌을 정리해요'}}, got)
+ok('... a map taken too', S.shown_as({'title-ko': '서재'}) == {'titles': {'ko': '서재'}})
+ok('... nothing, or odd values: nothing, never an error', S.shown_as(None) == {} and S.shown_as('') == {} and S.shown_as(42) == {} and S.shown_as('just words\n: no key\ntitle:\ntitle-ko: ') == {} and S.shown_as({'title-ko': 5}) == {})
+ok('... a long title cut', len(S.shown_as('title-ko: ' + '가' * 300)['titles']['ko']) == S.MOST_TITLE)
+
 print(f'test_skills: {N[0]} checks passed')

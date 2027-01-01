@@ -28,6 +28,10 @@ body { margin: 0; height: 100dvh; overflow: hidden; background: var(--bg); color
 .doc-wrap { max-width: 720px; margin: 0 auto; padding: 40px 16px 72px; }
 .doc-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; animation: fade-in .3s ease-out; }
 .doc-brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-size: 18px; font-weight: 600; }
+.wordmark { position: relative; }
+/* (the handwritten "Beta" at its top right, as the app's: public/icons/beta.svg, out of the layout) */
+.beta { position: absolute; left: calc(100% + 1px); top: -1px; height: .6em; aspect-ratio: 1626 / 764; background: var(--accent); mask: url("./icons/beta.svg") center / contain no-repeat; rotate: -9deg; transform-origin: 0 100%; pointer-events: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .logo { width: 28px; height: 28px; background: var(--accent); mask: url("./icons/logo.svg") center / contain no-repeat; }
 .doc-head select { min-width: 180px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background-color: var(--panel-2); color: inherit; font: inherit; font-size: 13px; line-height: 1.45; }
 .doc-card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); padding: 30px 36px 26px; animation: rise-in .36s cubic-bezier(.22, 1, .36, 1); }
@@ -80,7 +84,7 @@ html[lang=en] [lang=ko], html[lang=ko] [lang=en] { display: none; }
 <body>
 <div class="doc-clip"><div id="scroller"><main class="doc-wrap">
   <header class="doc-head">
-    <a class="doc-brand" href="./"><span class="logo" role="img" aria-label=""></span>askcat</a>
+    <a class="doc-brand" href="./"><span class="logo" role="img" aria-label=""></span><span class="wordmark" data-wordmark="">askcat<span class="beta" aria-hidden="true" data-beta=""></span><span class="sr-only"> Beta</span></span></a>
     <select id="lang" aria-label="Language"><option value="en">English</option><option value="ko">한국어</option></select>
   </header>
   <article class="doc-card">

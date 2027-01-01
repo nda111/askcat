@@ -35,7 +35,7 @@ def chats_of(db, uid: int, sure: bool = False) -> dict:
                 raise Unreadable from None
             data = {}
         after = snap['seq']
-    for row in db.q('select body from sync_ops where user_id = ? and app = ? and seq > ? order by seq', uid, APP, after):
+    for row in db.q('select body, at from sync_ops where user_id = ? and app = ? and seq > ? order by seq', uid, APP, after):
         try:
             c = json.loads(row['body'])
         except ValueError:
@@ -58,7 +58,7 @@ def chats_of(db, uid: int, sure: bool = False) -> dict:
                     rec[f] = c[f]
             if c.get('named'):
                 rec['named'] = True
-            for f in ('apps', 'reads', 'levels', 'mcp', 'skills', 'work'):  # (its menus and its workspace, as the web set them: the terminal app sends them with its questions, outside.py)
+            for f in ('mcp', 'skills', 'work'):  # (its menus and its workspace, as the web set them: the terminal app sends them with its questions, outside.py)
                 if k == 'chat' and c.get(f) is not None:
                     rec[f] = c[f]
         elif k == 'autoname' and cid in data:
@@ -85,8 +85,8 @@ def chats_of(db, uid: int, sure: bool = False) -> dict:
         elif k == 'followups' and c.get('chat') in data and c.get('turn') not in data[c['chat']].get('cut', []):
             data[c['chat']]['followups'] = {'turn': c.get('turn'), 'items': c.get('items')}
         elif k == 'trash' and cid in data:
-            if c.get('at'):
-                data[cid]['trashed'] = c['at']
+            if c.get('at'):  # (since when: by the server's own time as the change came, never by what the change says of itself)
+                data[cid]['trashed'] = row['at'] * 1000 if isinstance(row['at'], (int, float)) else c['at']
             else:
                 data[cid].pop('trashed', None)
         elif k == 'cut' and c.get('chat') in data:  # (an edited prompt: it and what came after, gone)

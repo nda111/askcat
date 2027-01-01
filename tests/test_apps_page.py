@@ -1,7 +1,7 @@
-"""The other apps' tools in askcat's page, in Chromium (step 2): the message box's Apps menu (off by default; turned on, the chat's request
-carries them), an app tool's card (the app, what it reaches), the admin keeping an account from an app (the menu says so; a chat that tried
-says so under the answer, with nothing to press), each app Read only or All in a chat (task 43), the admin's per-account apps in Server settings, and Settings' "For questions from the
-apps". English and Korean. The apps' tools are two made-up apps' (corecat 1.10's registry); the model is a fake. Ports 8886-8889.
+"""The other apps' tools in askcat's page, in Chromium (step 2; task 47): no Apps switch (every app's tools in every chat, those for the
+question given), an app tool's card (the app, what it reaches), Settings' "Apps’ tools" (the apps and their tools, read only), the
+admin keeping an account from an app (Settings says so; a chat that tried says so under the answer, with nothing to press), the admin's
+per-account apps in Server settings, and Settings' "For questions from the apps". English and Korean. The apps' tools are two made-up apps' (corecat 1.10's registry); the model is a fake. Ports 8886-8889.
 Run: uv run python tests/test_apps_page.py [folder for pictures]"""
 import _folder  # (first)
 import functools, http.server, json, os, pathlib, socket, subprocess, sys, tempfile, threading, time
@@ -106,59 +106,50 @@ try:
     offered = lambda: {t['function']['name'] for t in Model.last.get('tools') or []}
 
     A = browse()
-    check(A.locator('#apps').get_attribute('data-apps') == '', 'the Apps button: in the message box, none on')
+    # (task 47) no Apps switch: no button without an MCP server; every app's tools in every chat, those for the question given (no embedding
+    # model here: every tool that reads), the rest still run when the model names one, a change asked first on its card
+    check(A.locator('#apps').count() == 0, 'no Apps button in the message box (no switch for the apps; no MCP server here)')
     shot(A, 'apps-box.png')
-    A.click('#apps'); row = A.get_by_text('notes', exact=True).first; row.wait_for(); shot(A, 'apps-menu.png')
-    hint = lambda page, name: page.locator('[role=menu] [role=menuitemradio], [role=listbox] [role=option]').filter(has_text=name).first.get_attribute('title') or ''
-    check('Can change things in it' in hint(A, 'notes') and 'Only reads' in hint(A, 'sheet-x'), f"the menu: what each app may do, as the pointer rests on it ({hint(A, 'notes')!r})")
-    row.click(); wait(A, "document.querySelector('#apps')?.dataset.apps === 'notes'")
-    check(True, 'turned on: notes')
-    # (task 43) each app Read only or All: Read only by default with the server's own model; its change tools not sent
-    check(A.locator('#apps').get_attribute('data-levels') == 'notes:read' and 'notes: Read only' in (A.locator('#apps').get_attribute('aria-label') or ''), f"Read only by default with the server's model ({A.locator('#apps').get_attribute('aria-label')!r})")
-    ask(A, 'find it'); done(A); check('notes_find' in offered() and 'notes_add' not in offered(), f'Read only: the reading tools only ({sorted(offered())})')
-    A.click('#apps'); items = A.locator('[role=menu] [role=menuitemradio]'); items.first.wait_for()
-    labels = [x.strip() for x in items.all_inner_texts()]
-    check(labels[:4] == ['notes', 'Read only', 'All', 'sheet-x'], f'the menu: Read only and All under an app on that changes things ({labels})'); shot(A, 'apps-levels.png')
-    check('the server’s own models' in (items.nth(1).get_attribute('title') or ''), f"Read only's hint ({items.nth(1).get_attribute('title')!r})")
-    items.nth(2).click(); wait(A, "document.querySelector('#apps')?.dataset.levels === 'notes:all'")
-    check(True, 'set to All')
+    ask(A, 'find it'); done(A); check({'notes_find', 'sheet-x_look_up'} <= offered() and 'notes_add' not in offered(), f"the server's model: the tools that read, of every app ({sorted(offered())})")
     ask(A, 'please note this in notes'); card, what, b = allow(A, 'notes_add')
     check(what == 'Add the note: cats', f"the card: the app's own words ({what!r})")
     check(card.locator('[data-ask-app=notes]').count() == 1 and 'Do this in notes?' in card.inner_text() and 'It reaches your notes.' in card.inner_text(), f'the card: the app and what it reaches ({card.inner_text()!r})')
-    check({'notes_find', 'notes_add'} <= offered() and 'sheet-x_look_up' not in offered(), f'sent with the chat: notes only ({sorted(offered())})')
     shot(A, 'apps-card.png'); b.click(); done(A)
-    check(A.locator('#apps').get_attribute('data-apps') == 'notes' and A.locator('#apps').get_attribute('data-levels') == 'notes:all', 'kept with the chat, at its level')
-    A.reload(); A.wait_for_selector('#ask'); wait(A, "document.querySelector('#apps')?.dataset.levels === 'notes:all'"); check(True, 'its level kept through a reload')
-    # (Korean: the two levels' words)
-    K = browse('ko-KR'); K.click('#apps'); K.get_by_text('notes', exact=True).first.click(); wait(K, "document.querySelector('#apps')?.dataset.levels === 'notes:read'")
-    K.click('#apps'); K.locator('[role=menu] [role=menuitemradio]').first.wait_for(); ko_ = [x.strip() for x in K.locator('[role=menu] [role=menuitemradio]').all_inner_texts()]
-    check(ko_[:3] == ['notes', '읽기만', '모두'] and '앱: notes: 읽기만' == K.locator('#apps').get_attribute('aria-label'), f'Korean: the levels ({ko_}, {K.locator("#apps").get_attribute("aria-label")!r})'); shot(K, 'apps-levels-ko.png')
-    K.keyboard.press('Escape'); K.context.close()
+    sent_ = A.evaluate("() => Object.values(window.__askcatData()).map((c) => [c.apps, c.reads, c.levels])")
+    check(all(x == [None, None, None] for x in sent_), f'nothing of a switch kept with the chats ({sent_})')
+    # Settings › Tools › Apps' tools, read only: the apps and their tools, by what they do
+    A.click('#side-settings'); A.wait_for_selector('#settings'); A.click('#settings-tab-models'); A.click('#suited-open'); A.locator('#suited-models', has_text='For questions from the apps').wait_for()
+    check(True, 'Settings: the model for questions from the apps (Models › Helper models)')
+    A.click('#settings-tab-tools'); reach = A.locator('#pane-tools #reach'); reach.wait_for(); A.click('#reach-open'); reach.locator('[data-reach-app]').first.wait_for(); reach.scroll_into_view_if_needed()
+    check('Apps’ tools' in reach.inner_text() and reach.locator('[data-reach-app]').count() == 2 and '1 read · 1 change' in reach.locator('[data-reach-app=notes]').inner_text(), f'Settings: the apps with tools ({reach.inner_text()!r})')
+    reach.locator('[data-reach-app=notes] button[aria-expanded]').click(); reach.locator('[data-reach-app=notes] [data-reach-tool=notes_add]').wait_for()
+    check(reach.locator('[data-reach-app=notes] [data-reach-kind=read] [data-reach-tool=notes_find]').count() == 1 and reach.locator('[data-reach-app=notes] [data-reach-kind=change] [data-reach-tool=notes_add]').count() == 1
+          and 'Add a note.' in reach.inner_text() and reach.locator('input, [role=switch], [role=checkbox]').count() == 0, f'... its tools, by read and change; nothing to switch ({reach.inner_text()!r})')
+    shot(A, 'apps-reach.png')
     # the admin keeps the account from notes: in Server settings
-    A.click('#side-settings'); A.wait_for_selector('#settings'); check('For questions from the apps' in A.locator('#settings').inner_text(), 'Settings: the model for questions from the apps')
     A.click('#open-server'); A.wait_for_selector('#server')
-    check(A.locator('#small-tools').count() == 0, "Server: no setting of task 42's narrowing (each chat's Read only / All instead)")
+    check(A.locator('#small-tools').count() == 0, "Server: no setting of task 42's narrowing")
     acc = A.locator('[data-account=boss] [data-account-apps]'); acc.wait_for(); check(acc.get_attribute('data-account-apps') == '*' and 'All apps' in acc.inner_text(), 'Server: each account, all apps by default')
     acc.click(); A.get_by_text('notes', exact=True).last.click()
     wait(A, "document.querySelector('[data-account=boss] [data-account-apps]')?.dataset.accountApps === 'sheet-x'")
     check('1 of 2 apps' in acc.inner_text(), f'the admin took notes away ({acc.inner_text()!r})'); shot(A, 'apps-admin.png')
     for d in ('[role=menu], [role=listbox]', '#server', '#settings'):  # (the menu first: Esc closes one at a time)
         if A.locator(d).count(): A.keyboard.press('Escape'); A.locator(d).first.wait_for(state='detached')
-    A.reload(); A.wait_for_selector('#ask'); A.click('#apps')
-    A.locator('[role=menu], [role=listbox]').first.wait_for()
-    check('turned its tools off for your account' in hint(A, 'notes'), f"the menu: kept by the admin, said so ({hint(A, 'notes')!r})")
-    A.keyboard.press('Escape')
-    # a chat that had notes on: tried, refused; said under the answer, nothing to press
-    chat_ = A.evaluate("() => Object.values(window.__askcatData()).find((c) => c.apps?.includes('notes'))?.id")
-    check(bool(chat_), 'the chat keeps its apps (synced)'); A.locator(f'[data-chat="{chat_}"]').first.click(); A.wait_for_selector('#turns')
+    A.reload(); A.wait_for_selector('#ask'); A.click('#side-settings'); A.wait_for_selector('#settings'); A.click('#settings-tab-tools'); A.click('#reach-open')
+    wait(A, "document.querySelector('#reach [data-reach-app=notes]')?.hasAttribute('data-admin')")
+    check('turned its tools off for your account' in A.locator('#reach [data-reach-app=notes]').inner_text(), 'Settings: kept by the admin, said so')
+    A.keyboard.press('Escape'); A.locator('#settings').wait_for(state='detached')
+    # a chat asks: the tool tried, refused; said under the answer, nothing to press
+    A.click('#new-chat') if A.locator('#new-chat').count() else None
     ask(A, 'find the cats'); done(A)
     ref = A.locator('[data-refused-why=admin]').last; ref.wait_for()
     check("the server’s admin has turned off the tools of notes" in ref.inner_text() and ref.locator('button').count() == 0, f'refused by the admin: said, nothing to press ({ref.inner_text()!r})')
+    check('notes_find' not in offered() and 'sheet-x_look_up' in offered(), f'kept by the admin: not offered ({sorted(offered())})')
     shot(A, 'apps-refused.png')
     # Korean
-    K = browse('ko-KR'); K.click('#apps'); K.locator('[role=menu], [role=listbox]').first.wait_for()
-    said = K.locator('[role=menu], [role=listbox]').first.inner_text()
-    check('관리자' in hint(K, 'notes') and 'sheet-x' in said, f"Korean: the menu ({hint(K, 'notes')!r})"); shot(K, 'apps-ko.png')
+    K = browse('ko-KR'); K.click('#side-settings'); K.wait_for_selector('#settings'); K.click('#settings-tab-tools'); r_ = K.locator('#pane-tools #reach'); r_.wait_for(); K.click('#reach-open'); r_.locator('[data-reach-app]').first.wait_for(); r_.scroll_into_view_if_needed()
+    check('앱 도구' in r_.inner_text() and '읽기 1 · 바꾸기 0' in r_.locator('[data-reach-app=sheet-x]').inner_text() and '관리자' in r_.locator('[data-reach-app=notes]').inner_text(), f'Korean: Settings ({r_.inner_text()!r})')
+    shot(K, 'apps-reach-ko.png')
 finally:
     if p: p.stop()
     if server: server.terminate(); server.wait(10)

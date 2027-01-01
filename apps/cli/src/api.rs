@@ -1,12 +1,9 @@
 //! The askcat server's API, with the account's agent token (Authorization: Bearer)
 
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::time::Duration;
 
 pub const VERSION: &str = env!("ASKCAT_VERSION");
-const BLOCK: usize = 4 * 1024 * 1024; // (an upload's blocks: the server takes 8 MiB at most)
 
 pub struct Api {
     pub server: String,
@@ -14,6 +11,7 @@ pub struct Api {
     agent: ureq::Agent,
 }
 
+/// A new id, as askcat web makes them (a random UUID)
 pub fn random_id() -> String {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b).expect("no randomness from the system");
@@ -113,6 +111,16 @@ impl Api {
         Api { server: server.trim_end_matches('/').to_string(), token: token.to_string(), agent }
     }
 
+    /// For what's done after OpenCode's run (sync.rs): short waits, so a server that's away keeps no one waiting long
+    pub fn quick(server: &str, token: &str) -> Api {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_secs(30))
+            .user_agent(&format!("askcat-cli/{VERSION}"))
+            .build();
+        Api { server: server.trim_end_matches('/').to_string(), token: token.to_string(), agent }
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.server, path)
     }
@@ -145,16 +153,18 @@ impl Api {
         Self::answer(self.auth(self.agent.get(&self.url(path))).call())
     }
 
-    pub fn get_query(&self, path: &str, q: &[(&str, &str)]) -> Result<Value, String> {
-        let mut r = self.auth(self.agent.get(&self.url(path)));
-        for (k, v) in q {
-            r = r.query(k, v);
-        }
-        Self::answer(r.call())
-    }
-
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
         Self::answer(self.auth(self.agent.post(&self.url(path))).send_json(body.clone()))
+    }
+
+    /// Changes to the account's chats, as askcat web sends them (corecat's sync): each kept once, by its id (`askcat ask`)
+    pub fn changes(&self, ops: Vec<(String, Value)>) -> Result<Value, String> {
+        let ops: Vec<Value> = ops.into_iter().map(|(id, body)| json!({"id": id, "body": body})).collect();
+        self.post("/api/askcat/sync/ops", &json!({"device": "askcat-cli", "ops": ops}))
+    }
+
+    pub fn put(&self, path: &str, body: &Value) -> Result<Value, String> {
+        Self::answer(self.auth(self.agent.put(&self.url(path))).send_json(body))
     }
 
     pub fn delete(&self, path: &str) -> Result<Value, String> {
@@ -172,80 +182,6 @@ impl Api {
         Ok(got["data"].as_array().cloned().unwrap_or_default().into_iter().filter(|m| !m["image"].as_bool().unwrap_or(false) && !m["offline"].as_bool().unwrap_or(false)).collect())
     }
 
-    pub fn chats(&self, q: &str, limit: usize) -> Result<Value, String> {
-        self.get_query("/api/askcat/chats", &[("q", q), ("limit", &limit.to_string())])
-    }
-
-    pub fn chat(&self, id: &str) -> Result<Value, String> {
-        self.get(&format!("/api/askcat/chats/{id}"))
-    }
-
-    /// Changes to the account's chats, as askcat-web sends them (corecat's sync): each kept once, by its id
-    pub fn changes(&self, ops: Vec<(String, Value)>) -> Result<Value, String> {
-        let ops: Vec<Value> = ops.into_iter().map(|(id, body)| json!({"id": id, "body": body})).collect();
-        self.post("/api/askcat/sync/ops", &json!({"device": "askcat-cli", "ops": ops}))
-    }
-
-    /// A file put in askcat's space on the server, as askcat-web's attachments are: {node, name, type, size}
-    pub fn upload(&self, path: &std::path::Path) -> Result<Value, String> {
-        let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let name = path.file_name().and_then(|x| x.to_str()).unwrap_or("file").to_string();
-        let kind = kind_of(&name);
-        let blocks: Vec<(&[u8], String)> = data.chunks(BLOCK).map(|c| (c, hex(&Sha256::digest(c)))).collect();
-        let whole = hex(&Sha256::digest(&data));
-        let begun = self.post(
-            "/api/askcat/store/uploads",
-            &json!({"name": name, "size": data.len(), "type": kind, "sha256": whole,
-                    "blocks": blocks.iter().map(|(c, h)| json!([h, c.len()])).collect::<Vec<_>>()}),
-        )?;
-        let upload = begun["upload"].as_str().ok_or("the server began no upload")?.to_string();
-        let missing: Vec<String> = begun["missing"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-        for (c, h) in &blocks {
-            if missing.contains(h) {
-                Self::answer(
-                    self.auth(self.agent.put(&self.url(&format!("/api/askcat/store/uploads/{upload}/blocks/{h}"))))
-                        .set("Content-Type", "application/octet-stream")
-                        .send_bytes(c),
-                )?;
-            }
-        }
-        let node = self.post(&format!("/api/askcat/store/uploads/{upload}/done"), &json!({}))?;
-        let id = node["id"].as_str().ok_or("the server made no file")?.to_string();
-        if node.get("joined").is_none() {
-            let _ = self.post("/api/askcat/files/made", &json!({"node": id})); // (askcat's own: it goes with its chat)
-        }
-        Ok(json!({"node": id, "name": node["name"].as_str().unwrap_or(&name), "type": node["type"].as_str().filter(|t| !t.is_empty()).unwrap_or(kind),
-                  "size": node["size"].as_u64().unwrap_or(data.len() as u64), "own": true}))
-    }
-}
-
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// A file's type by its name: what askcat reads (pictures, PDFs, text); anything else as bytes
-pub fn kind_of(name: &str) -> &'static str {
-    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "pdf" => "application/pdf",
-        "json" => "application/json",
-        "csv" => "text/csv",
-        "md" | "markdown" => "text/markdown",
-        "html" | "htm" => "text/html",
-        "xml" => "application/xml",
-        "yaml" | "yml" => "application/x-yaml",
-        "toml" => "application/toml",
-        "sh" => "application/x-sh",
-        "py" => "text/x-python",
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        "txt" | "log" | "rs" | "ts" | "tsx" | "js" | "jsx" | "c" | "h" | "cpp" | "hpp" | "go" | "java" | "kt" | "rb" | "tex" | "bib" | "ini" | "cfg" | "sql" => "text/plain",
-        _ => "application/octet-stream",
-    }
 }
 
 /// A line read from the terminal (None: the end of input)
@@ -255,12 +191,6 @@ pub fn read_line() -> Option<String> {
         Ok(0) | Err(_) => None,
         Ok(_) => Some(s.trim_end_matches(['\n', '\r']).to_string()),
     }
-}
-
-pub fn read_all_stdin() -> String {
-    let mut s = String::new();
-    let _ = std::io::stdin().read_to_string(&mut s);
-    s
 }
 
 #[cfg(test)]

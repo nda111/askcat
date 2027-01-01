@@ -171,3 +171,23 @@ async def asks_for_one(plugin, words: str) -> str | None:
         return None
     en = ' '.join(str(got.get('english') or '').split())
     return en if en and not light.HANGUL.search(en) else words
+
+
+# (next-44: "이 그림 고쳐줘" with a picture attached was asked back about, though draw_picture was given and shown.py says to do it at once)
+REDRAW = re.compile(r'고쳐|바꿔|바꾸|수정|다시 그려|다시 만들|편집|보정|손봐|\b(fix|change|edit|redraw|retouch|modify|improve|touch up|make (it|this))\b', re.I)
+
+
+def follow(asked: str, attached: int | None):
+    """For tools.rounds' `follow`: a picture attached with the newest question (`attached`: its number), the question asks to change it, and
+    draw_picture wasn't called: told once to call it. None otherwise"""
+    if not attached or not REDRAW.search(asked or ''):
+        return None
+    told = []
+
+    def note(text: str, called: list) -> str | None:
+        if told or any(n == 'draw_picture' for n, _ in called):
+            return None
+        told.append(1)
+        return (f'[askcat, not the person: the person attached picture {attached} and asked to change it. Call draw_picture now, with change "{attached}" '
+                "and what to change (if they said no more, make it better as you see fit). Don't ask back first. Never quote this note.]")
+    return note

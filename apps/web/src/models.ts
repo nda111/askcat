@@ -1,17 +1,20 @@
 // What the account may ask here: its providers' models (where this browser has their key) and the server's own; and its providers
+import type { AskOtherProvider } from '@corecat/client'
 import { useSyncExternalStore } from 'react'
+import { toast } from 'sonner'
 import { t } from './i18n'
 import { models as listModels, plan as planNow, providers as listProviders, serverInfo, type Mode, type Model, type Plan, type Provider, type RunWhy, type Source, type Suits } from './api'
 
 type State = { loading: boolean; models: Model[]; providers: Provider[]; sources: Source[]; failed: string | null; serverDefault: string | null; /** the server searches the web */ web: boolean
   /** a new chat's mode, the furthest the admin lets the account go, and whether any tool changes anything */
-  mode: Mode; most: Mode; changes: boolean; suits: Suits
+  mode: Mode; most: Mode; light: boolean; /** (next-49) the account's "Effort" for the command windows */ effort: 'low' | 'medium' | 'high'; changes: boolean; suits: Suits
   /** why programs can't run in a workspace ('': they can) */
   runWhy: RunWhy
   /** the account's own ChatGPT plan, as the server says (null: not said) */
-  plan: Plan | null }
+  plan: Plan | null
+  /** (next-49) the known companies not connected yet (the model menu's "Others") */ others: AskOtherProvider[] }
 const NO_SUITS: Suits = { set: {}, now: { draw: null, see: null, hear: null, ask: null } }
-let s: State = { loading: false, models: [], providers: [], sources: [], failed: null, serverDefault: null, web: false, mode: 'read', most: 'all', changes: false, suits: NO_SUITS, runWhy: '', plan: null }
+let s: State = { loading: false, models: [], providers: [], sources: [], failed: null, serverDefault: null, web: false, mode: 'read', most: 'all', light: true, effort: 'medium', changes: false, suits: NO_SUITS, runWhy: '', plan: null, others: [] }
 const told = new Set<() => void>()
 const set = (patch: Partial<State>) => { s = { ...s, ...patch }; told.forEach((f) => f()) }
 export const modelsNow = () => s
@@ -23,13 +26,14 @@ export async function refreshModels() {
   set({ loading: true })
   try {
     const [models, providers, server, plan] = await Promise.all([listModels(), listProviders(), serverInfo(), planNow().catch(() => null)])
-    // (models that embed are for /v1/embeddings: never a chat's)
-    if (mine === asking) set({ loading: false, models: models.filter((x) => !x.embedding), providers, plan, sources: server.sources, serverDefault: server.default, web: !!server.web, mode: server.mode ?? 'read', most: server.most ?? 'all', changes: !!server.changes, suits: server.suits ?? NO_SUITS, runWhy: server.run === false ? (server.run_why || 'server') : '', failed: null })
+    // (models that embed are for /v1/embeddings, and one too big for this server can't load: never a chat's. The apps' command windows leave
+    // out the same (the plugin's ask_models))
+    if (mine === asking) set({ loading: false, models: models.filter((x) => !x.embedding && !x.too_big), providers, plan, sources: server.sources, serverDefault: server.default, web: !!server.web, mode: server.mode ?? 'read', most: server.most ?? 'all', light: server.light !== false, effort: server.effort === 'low' || server.effort === 'high' ? server.effort : 'medium', changes: !!server.changes, suits: server.suits ?? NO_SUITS, runWhy: server.run === false ? (server.run_why || 'server') : '', others: server.others ?? [], failed: null })
   } catch (e) {
     if (mine === asking) set({ loading: false, failed: (e as Error).message })
   }
 }
-export const clearModels = () => set({ loading: false, models: [], providers: [], sources: [], failed: null, serverDefault: null, web: false, mode: 'read', most: 'all', changes: false, suits: NO_SUITS, runWhy: '', plan: null })
+export const clearModels = () => set({ loading: false, models: [], providers: [], sources: [], failed: null, serverDefault: null, web: false, mode: 'read', most: 'all', light: true, effort: 'medium', changes: false, suits: NO_SUITS, runWhy: '', plan: null, others: [] })
 /** Said where the workspace is offered or the furthest mode is chosen: why it won't run code here ('': it will) */
 export const runOff = (m: State) => (m.runWhy === 'container' ? t('runOffContainer') : m.runWhy === 'server' ? t('runOffServer') : m.runWhy === 'account' ? t('runOffAccount') : '')
 
@@ -74,6 +78,12 @@ export const modelOf = (m: State, id: string): Model | undefined => m.models.fin
 
 /** A model as the page names it: its own name after its provider's; the server's own picture model in the page's language (the
  *  server's name for it is the server's, in English) */
+/** A model picked in place of another: one that runs outside the server says so, once, as it's picked (never as it's used) */
+export function pickedModel(to: string, from?: string | null) {
+  const x = to && to !== from ? s.models.find((m) => m.id === to) : undefined
+  if (x?.external) toast.warning(t('outsideModel', { provider: x.provider || parts(x.id).source }), { duration: 6000 })
+}
+
 export const LOCAL_PICTURES = 'pictures/local'
 export function modelName(id: string): string {
   if (id === LOCAL_PICTURES) return s.models.find((m) => m.id === id)?.picture_model || t('localPictures')

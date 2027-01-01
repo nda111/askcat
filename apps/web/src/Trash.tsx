@@ -37,7 +37,9 @@ export function TrashDialog({ open, onClose }: { open: boolean; onClose: () => v
   }
   // (the shared keys: R restores the row with the focus, D deletes it permanently (asked first), Shift+R restores all)
   const keys = (e: KeyboardEvent<HTMLDivElement>) => {
-    const row = (e.target as HTMLElement).closest<HTMLElement>('[data-trashed]'), c = row && items.find((x) => x.id === row.dataset.trashed)
+    // (only a row of the list that has the focus (or one of its buttons): a letter being composed, or a key held down, none)
+    if (e.nativeEvent.isComposing || e.repeat) return
+    const row = (e.target as HTMLElement).closest<HTMLElement>('#trash [data-trashed]'), c = row && items.find((x) => x.id === row.dataset.trashed)
     if (isKey(e.nativeEvent, KEYS.restoreAll.key) && items.length) { e.preventDefault(); untrash(items.map((x) => x.id)) }
     else if (c && isKey(e.nativeEvent, KEYS.restore.key)) { e.preventDefault(); back(c.id) }
     else if (c && isKey(e.nativeEvent, KEYS.purge.key)) { e.preventDefault(); void forGood(c) }
@@ -50,7 +52,7 @@ export function TrashDialog({ open, onClose }: { open: boolean; onClose: () => v
         {items.length === 0
           ? <p className="text-muted-foreground py-6 text-center text-sm" id="trash-empty">{t('trashIsEmpty')}</p>
           : (
-            <ScrollArea firm slim className="min-h-0 flex-1 rounded-lg border">
+            <ScrollArea slim className="min-h-0 flex-1 rounded-lg border">
               <ul className="flex flex-col divide-y">
                 <AnimatePresence initial={false}>
                   {items.map((c) => (

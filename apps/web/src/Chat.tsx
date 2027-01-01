@@ -11,7 +11,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { cn } from 'cn'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Level } from './api'
-import { levelOf, openBefore, renameChat, setApps, setChatModel, setLevel, setMcp, setMode, setSkills, setThink, setWeb, setWork, useChats, type AskedFrom, type Imported } from './chats'
+import { levelOf, openBefore, renameChat, setChatModel, setMcp, setMode, setSkills, setThink, setWeb, setWork, useChats, type AskedFrom, type Imported } from './chats'
 import { Composer, type ComposerHandle } from './Composer'
 import { Conversation } from './Conversation'
 import { openFind, openSearch, setPanel, usePanel } from './find'
@@ -22,7 +22,7 @@ import { Logo } from './icons'
 import { setAside } from './aside'
 import { ChatPanel, usePanelWidth } from './ChatPanel'
 import { isKey } from '@corecat/ui/lib/keys'
-import { TempButton, TempLeave, TempLine, TempTitle } from './TempChat'
+import { TempButton, TempLeave, TempLine, TempMemory, TempTitle } from './TempChat'
 import { usableModel, useModels } from './models'
 import { NameField } from './Sidebar'
 import { useTrail } from './route'
@@ -61,13 +61,18 @@ function Empty({ who, temp }: { who: string; temp: boolean }) {
       {/* (little height, as with a phone's keyboard up: from the top, without the cat, and what doesn't fit is scrolled to, not under the message box) */}
       <Logo className="text-primary mx-auto size-10 [@media(max-height:480px)]:hidden" />
       <h1 className="text-2xl font-semibold text-balance break-keep sm:text-3xl" id="greeting">{greeting(hello, who)}</h1>
-      {/* (a temporary one: what that means, from the same place on downwards, so nothing moves) */}
+      {/* (where the chats are kept, or, a temporary one, what that means: one fading into the other in the same place) */}
       <div className="grid *:[grid-area:1/1]">
-        {temp && <p className="invisible mx-auto max-w-md text-xs break-keep" aria-hidden>{kept}</p>}
         <AnimatePresence initial={false}>
-          <motion.div key={temp ? 'temp' : 'kept'} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} className={cn('text-muted-foreground mx-auto w-full max-w-md text-xs break-keep', temp && 'h-0 [@media(max-height:480px)]:h-auto')}>{temp ? <TempLine /> : kept}</motion.div>
+          <motion.div key={temp ? 'temp' : 'kept'} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} className="text-muted-foreground mx-auto w-full max-w-md text-xs break-keep">{temp ? <TempLine /> : kept}</motion.div>
         </AnimatePresence>
       </div>
+      {/* (that it can be wrong, always: close under the line above, as its second line) */}
+      <p className="text-muted-foreground mx-auto -mt-2 w-full max-w-md text-xs break-keep" id="caution">{t('caution')}</p>
+      {/* (a temporary one: what's remembered of the person, last, a little apart) */}
+      <AnimatePresence initial={false}>
+        {temp && <motion.div key="temp-memory-row" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} className="text-muted-foreground mx-auto mt-3 w-full max-w-md text-xs break-keep"><TempMemory /></motion.div>}
+      </AnimatePresence>
     </motion.div>
   )
 }
@@ -141,8 +146,6 @@ export function ChatView({ compact, onMenu }: { compact: boolean; onMenu: () => 
       <Composer ref={box} chat={chat} at={c.open} stop={stop} model={usable} onModel={(to) => { if (chat) setChatModel(chat.id, to); else setModel(to) }}
         think={chat ? levelOf(chat.think) : thinkNew} onThink={(to) => { if (chat) setThink(chat.id, to); else setThinkNew(to) }} web={(chat ? chat.web : c.webNew) ?? 'auto'} onWeb={(to) => setWeb(chat?.id ?? null, to)}
         mode={chat ? chat.mode ?? 'read' : c.modeNew ?? m.mode} onMode={(to) => setMode(chat?.id ?? null, to)} work={inTemp || (!chat && c.tempNew) ? undefined : chat ? !!chat.work : c.workNew} onWork={(to) => setWork(chat?.id ?? null, to)}
-        apps={chat ? chat.apps ?? [] : c.appsNew} reads={chat ? chat.reads ?? [] : c.readsNew} onApps={(to) => setApps(chat?.id ?? null, to)}
-        appLevels={chat ? chat.levels ?? {} : c.levelsNew} onLevel={(app, to) => setLevel(chat?.id ?? null, app, to)}
         mcp={chat ? chat.mcp ?? {} : c.mcpNew} onMcp={(to) => setMcp(chat?.id ?? null, to)}
         skills={chat ? chat.skills ?? [] : c.skillsNew} onSkills={(to) => setSkills(chat?.id ?? null, to)} />
       </div>

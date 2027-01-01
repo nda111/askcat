@@ -1,5 +1,5 @@
 // The account's own ChatGPT plan (Sign in with ChatGPT, askcat_server/chatgpt.py), as OpenAI's guidelines ask (developers.openai.com/siwc/ui-ux-guidelines):
-// "Continue with ChatGPT" with ChatGPT's logo; the first time, "You're using your ChatGPT plan" with "Got it"; "Using ChatGPT plan" by the model,
+// "Continue with ChatGPT" (in the page's language) with ChatGPT's logo; the first time, "You're using your ChatGPT plan" with "Got it"; "Using ChatGPT plan" by the model,
 // with Manage usage; a usage limit said with Manage usage first. The plan is kept apart from keys and the server's own models in every place.
 // Signing in from another device: OpenAI sends the browser back to 127.0.0.1 (the server's own computer). There the server finishes it by
 // itself; anywhere else that page can't be reached, and its address is pasted here (the server checks it).
@@ -29,13 +29,14 @@ export function ChatGPTLogo({ className }: { className?: string }) {
   )
 }
 
-/** "Continue with ChatGPT": OpenAI's approved button (black, white logo; its words as OpenAI words them, in every language) */
+/** "Continue with ChatGPT": OpenAI's approved button (black, white logo). Its words: OpenAI's recommended label, in the page's language
+ *  (developers.openai.com/siwc/website, read 2026-12-29, recommends the label and says nothing of other languages: in Korean, "ChatGPT로 계속하기") */
 export function ContinueWithChatGPT({ onClick, disabled, id = 'chatgpt-continue' }: { onClick: () => void; disabled?: boolean; id?: string }) {
   return (
     <button type="button" id={id} data-oai-siwc-button="" disabled={disabled} onClick={onClick}
       className="inline-flex h-[45px] w-[242px] max-w-full items-center justify-center gap-3 rounded-[12px] bg-black px-5 text-[15px] leading-[18px] font-medium text-white outline-none transition-opacity hover:opacity-90 focus-visible:ring-[3px] focus-visible:ring-black/40 disabled:opacity-50 dark:ring-1 dark:ring-white/25">
       <ChatGPTLogo className="size-[21px]" />
-      <span>Continue with ChatGPT</span>
+      <span>{t('continueWithChatGPT')}</span>
     </button>
   )
 }
@@ -154,7 +155,7 @@ export function PlanSection({ focus }: { focus?: boolean }) {
   const begin = (another = false) => setSigning({ another })
   return (
     <section ref={at} id="chatgpt-plan" className="flex flex-col gap-3" data-connected={p.connected ? '' : undefined} data-state={p.state}>
-      <Section id="chatgpt-plan-head" icon={<ChatGPTLogo />} title={t('planTitle')} text={t('planText')}>
+      <Section id="chatgpt-plan-head" icon={<ChatGPTLogo />} title={t('planTitle')} text={t('planText')} more={t('planMore')}>
         {p.connected ? (
           <div className="grid gap-2 rounded-lg border px-3 py-2.5 text-sm">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -183,10 +184,9 @@ export function PlanSection({ focus }: { focus?: boolean }) {
           <div className="grid gap-2">
             {p.state === 'signin' && <p className="text-xs break-keep" id="chatgpt-again">{t('planSignInAgain')}</p>}
             {!signing && <ContinueWithChatGPT onClick={() => begin()} />}
-            <p className="text-muted-foreground text-xs break-keep">{t('planApart')}</p>
           </div>
         )}
-        {signing && <SigningIn another={signing.another} onEnd={() => setSigning(null)} onWelcome={() => setWelcome(true)} />}
+        <Grows when={!!signing} gap={12}>{signing && <SigningIn another={signing.another} onEnd={() => setSigning(null)} onWelcome={() => setWelcome(true)} />}</Grows>
       </Section>
       <PlanWelcome open={welcome} onClose={() => setWelcome(false)} />
     </section>

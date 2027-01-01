@@ -2,7 +2,7 @@
 export const tokensText = {
   en: {
     tokensTitle: 'Tokens for agents',
-    tokensText: 'Programs outside the browser use askcat with a token: the askcat terminal app, askcat-mcp in Claude Code, Codex or OpenCode. A token reaches askcat only, with the keys opened in this browser, and does what its scopes allow.',
+    tokensText: 'For programs outside the browser, such as askcat in the terminal.',
     noTokens: 'No tokens yet.',
     tokenName: 'Name',
     tokenNameHint: 'what it’s for',
@@ -35,7 +35,7 @@ export const tokensText = {
   },
   ko: {
     tokensTitle: '에이전트용 토큰',
-    tokensText: '브라우저 밖의 프로그램은 토큰으로 askcat을 써요: askcat 터미널 앱, Claude Code·Codex·OpenCode의 askcat-mcp. 토큰은 askcat에만 닿고, 이 브라우저에서 연 키를 쓰며, 범위가 허락하는 일만 해요.',
+    tokensText: '터미널의 askcat처럼 브라우저 밖의 프로그램용이에요.',
     noTokens: '아직 토큰이 없어요.',
     tokenName: '이름',
     tokenNameHint: '어디에 쓰는지',

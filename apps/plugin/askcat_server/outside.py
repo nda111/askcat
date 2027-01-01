@@ -12,7 +12,7 @@ from . import apptools, exporter, made, mcpout
 MOST = 200          # (chats in one listing at most)
 SNIPPET = 160       # (characters of the words around what was searched for)
 FIRST = 120         # (characters of a chat's first line, as listed)
-CHAT_ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+CHAT_ID = re.compile(r'^[A-Za-z0-9_-]{1,64}\Z')
 
 
 def _alive_chats(db, uid: int) -> dict | None:
@@ -97,11 +97,9 @@ def one(db, uid: int, cid: str) -> dict | None:
     return {'id': cid, 'title': _title(c), 'record_title': str(c.get('title') or ''), 'model': str(c.get('model') or ''), 'at': c.get('at') or 0,
             **({'think': c['think']} if c.get('think') not in (None, False) else {}), **({'web': c['web']} if c.get('web') else {}),
             **({'mode': c['mode']} if c.get('mode') else {}), **({'work': True} if c.get('work') else {}),
-            # (what its Apps and Skills menus have on: the terminal app sends them with each question, as the web does)
-            **{k: [x for x in c[k] if isinstance(x, str)] for k in ('apps', 'reads', 'skills') if isinstance(c.get(k), list) and c[k]},
-            # (each app's Read only or All, as set in its Apps menu (apptools.levels_of), and its outside MCP servers: an agent's token is given
-            # their keys as the providers', mcpout.py)
-            **({'levels': apptools.levels_of(c['levels'])} if isinstance(c.get('levels'), dict) and apptools.levels_of(c['levels']) else {}),
+            # (what its Skills menu has on, and its outside MCP servers, each Read only or All: the terminal app sends them with each question, as
+            # the web does; an agent's token is given the servers' keys as the providers', mcpout.py. The apps' own tools have no switch: task 47)
+            **({'skills': [x for x in c['skills'] if isinstance(x, str)]} if isinstance(c.get('skills'), list) and c['skills'] else {}),
             **({'mcp': mcpout.chosen(c['mcp'])} if isinstance(c.get('mcp'), dict) and mcpout.chosen(c['mcp']) else {}),
             'turns': [_turn(t) for t in turns]}
 
@@ -112,10 +110,10 @@ def tools(core, user, scopes: list[str] | None) -> list[dict]:
     scopes are listed all the same, marked (`allowed: false`, `needs`, and a first line saying so), so the program knows they're there and
     how to get them; calling one is refused (task 37). The registry's MCP hints are passed on as they are"""
     from .agents import blocks
-    from .apptools import NOT_ALLOWED_LINE, needs_scope, usable
+    from .apptools import NOT_ALLOWED_LINE, needs_scope, usable, with_answer_arg
     out = []
     for t in usable(core, user):
-        row = {'name': t['full'], 'description': t['description'], 'inputSchema': t['parameters'], 'annotations': t['annotations'], 'kind': t['kind'], 'app': t['app'],
+        row = {'name': t['full'], 'description': t['description'], 'inputSchema': with_answer_arg(t['parameters'], t['kind'], t.get('carded', True)), 'annotations': t['annotations'], 'kind': t['kind'], 'app': t['app'],
                **({'touches': t['touches']} if t['touches'] else {})}
         if blocks(scopes, t['kind']):
             need = needs_scope(t['kind'])

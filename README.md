@@ -19,6 +19,11 @@ Your own keys locked with your vault, or the server's own models, in one chat an
 <a href="https://github.com/nda111/askcat/issues">Report a problem</a>
 </p>
 
+<p align="center"><picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/chat-dark.png">
+<img src="docs/chat-light.png" width="860" alt="askcat in use: a chat about residual networks, its answer with a formula and a table of network depths and errors, and other chats in the list">
+</picture></p>
+
 ---
 
 askcat is a chat with LLMs that goes through your own CSW Studio server. Each account adds its own keys for the services it uses
@@ -38,30 +43,30 @@ models, or add a key in Settings → My keys, and ask. A key comes from the prov
 
 ### In the terminal: `askcat`
 
-`askcat` is askcat's terminal app (one file for Linux, macOS or Windows, from the release). `askcat login` asks your server's address
-and shows a code: type it in askcat's Settings → Tokens for agents → Connect a device, where you see who asked and choose what it may do.
-It keeps a token for askcat alone, listed there to end it (`askcat logout` ends it too). `askcat login --password` signs in with your
-username and password instead, `--token` takes a token made in Settings.
+`askcat` is askcat's launcher in the terminal (one file for Linux, macOS or Windows, from the release). `askcat login` asks your server's
+address and shows a code: type it in askcat's Settings → Tokens for agents → Connect a device, where you see who asked and choose what it
+may do. It keeps a token for askcat alone, listed there to end it (`askcat logout` ends it too). `askcat login --password` signs in with
+your username and password instead, `--token` takes a token made in Settings.
+
+Then `askcat` starts [OpenCode](https://opencode.ai) set up with your askcat server as its model provider and askcat-mcp as its tools
+(the same as `askcat code --with opencode`, below). OpenCode isn't bundled: if it isn't installed, `askcat` prints its official install line.
 
 ```sh
-askcat                      # a new chat, full screen; /help for keys and commands
-askcat -c                   # go on with your newest chat (made here or on the web)
-askcat -r                   # pick a chat to go on with (type to search)
-askcat ask -f notes.pdf "What does it say about cats?"
-askcat chats sleepy cats    # your chats with those words
-askcat open 3f2a…           # a chat, to go on with
-askcat models; askcat model ollama/qwen2.5:3b
+askcat                      # OpenCode on your askcat models, with your apps' tools
+askcat -c                   # OpenCode's last session, continued (OpenCode's own --continue)
+askcat -r ses_…             # an OpenCode session by its id (OpenCode's --session); `askcat session list` lists them
+askcat run "What does notes.md say about cats?"   # one message, the answer printed (OpenCode's own run)
+askcat --web                # OpenCode's web screen (see `askcat code --web` below)
+askcat models; askcat model ollama/qwen2.5:3b     # your models; the one OpenCode starts on
+askcat ask "How many tabs did I save today?"      # one question to askcat itself, kept in askcat web's chats (--temp: not)
 ```
 
-On a terminal a chat is a full screen: the answer drawn as it's written (Markdown, code coloured in the terminal's own colours), the
-model's thinking and each tool it used folded to a line (Ctrl+O opens them), permission cards asked in the screen, and a message box
-with history, `@FILE` to attach and `/` commands (`/resume`, `/model`, `/mode`, `/apps`, `/skills`, `/files`, `/title`…). Into a pipe,
-or with `--plain`, it's lines in and out as before. It works over SSH and in tmux. The mouse wheel scrolls; a drag selects text and
-copies it as you let go, a double-click a word (by OSC 52, the terminal's clipboard: in tmux, with `set -g set-clipboard on`); Shift-drag
-is the terminal's own selection, and `/mouse` gives the mouse back to the terminal.
-
-Chats there are your askcat chats, the same as on the web, with the same web search, memory and permissions (asked in the terminal). A
-token allowed in a browser carries the provider keys, and the MCP servers' keys, opened there; one made with `--password` holds none (it uses the server's models).
+OpenCode 2.6 has no flag to pick a session to go on with, so `askcat -r` needs the session's id (or pick one inside OpenCode). Sessions
+made in OpenCode are kept on that computer; after each run `askcat` sends a read-only copy of those that changed to your server, and
+askcat web lists them under "In the terminal": their titles, times, the last name of their folder and their words, each tool as one
+line (no files, no tool output, never the folder's path). `askcat --no-sync` skips it for a run, `askcat code --sync off` for good
+([docs/outwards.md](docs/outwards.md)). askcat web's chats aren't in OpenCode. askcat had a full-screen chat of its own in the terminal until 1.0.0-dev.38; it went, so there are fewer screens to keep
+apart: askcat web for chats, OpenCode in the terminal.
 
 ### Coding agents: `askcat code`
 
@@ -80,10 +85,15 @@ askcat-mcp is an MCP server over your askcat: ask your models, search and read y
 through your server. Any MCP client can use it (Claude Code, Codex CLI, Gemini CLI, Goose, Claude Desktop…); it uses the sign-in of
 `askcat login`, or ASKCAT_SERVER and ASKCAT_TOKEN, and lists only the tools that token may use, marked so the client asks before one that
 changes something. Install it with `uv tool install askcat-mcp` (from the release's wheel), then, for
-example, `claude mcp add askcat -- askcat-mcp`. `askcat-mcp --http` serves it on this computer at `http://127.0.0.1:8737/mcp`. More:
+example, `claude mcp add --scope user askcat -- askcat-mcp` or `codex mcp add askcat -- askcat-mcp` (askcat's Settings → Claude Code
+and Codex has the lines to copy). `askcat-mcp --http` serves it on this computer at `http://127.0.0.1:8737/mcp`. More:
 [docs/outwards.md](docs/outwards.md).
 
 ## What you can do
+
+| An app's change, for you to approve | The models to choose from |
+|:-:|:-:|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/card-dark.png"><img src="docs/card-light.png" alt="A card asking to put four papers in a bibcat collection, one of them unticked, with Allow, Allow for this chat and Don't"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/models-dark.png"><img src="docs/models-light.png" alt="The model picker: the server's own models, and the providers a key can be added for"></picture> |
 
 - Chat with any model your keys reach (Claude, OpenAI including Codex, Gemini, …), or with the server's own, and see the answer as it's
   written. Your chats are kept on your server, the same in all your browsers.
@@ -157,12 +167,19 @@ light_model = "qwen3.5:0.8b"
 ### How much a model on the server reads at once
 
 A model reads only so much of a chat at a time, its answer included. askcat asks the server's Ollama for 32768 tokens where there's a GPU with
-8 GB or more, else 8192, and never more than the model's own most. More takes more of the GPU's memory. To set it yourself:
+8 GB or more, else 8192, and never more than the model's own most. On a GPU with 11 GB or more, a model that takes at most 1 GiB more of its
+memory to go from 32768 to 65536 (gemma4:e4b takes about 0.5 GiB) gets 65536, so a long paper attached to a chat fits whole. askcat works
+this out from what Ollama says of the model; Ollama's own settings aren't changed. More takes more of the GPU's memory. To set it yourself,
+for every model on the server (this always wins):
 
 ```toml
 [askcat]
 context = 16384
 ```
+
+The GPU may be shared with image making (sd-server). Measured on a 12 GB GPU: gemma4:e4b at 65536 tokens takes 5.9 GB, and with
+qwen3.5:0.8b (2.4 GB) and bge-m3 (0.95 GB) loaded as well, about 2.6 GB is left for sd-server while it makes a picture. If image making
+needs more than that, Ollama has to unload a model first. `context = 32768` gives back about 0.6 GB.
 
 When a chat grows past that, its oldest exchanges are summarised by the chat's own model, on the server, and the summary is read in their
 place (at most an eighth of the context). It's kept with the chat, made again only when more falls out, and the person can read it under
@@ -276,15 +293,15 @@ Ask, or report a problem, in the [issues](https://github.com/nda111/askcat/issue
   keys, the server's own models, the chat API and the OpenAI-compatible endpoint (`/api/askcat/v1`).
 - `apps/web`: the chat (React, Vite). The plugin's wheel carries its build, for a server's own site.
 - `apps/mcp`: askcat-mcp (Python, the official MCP SDK), stdio and streamable HTTP.
-- `apps/cli`: the terminal app `askcat` and `askcat code` (Rust): `cargo build --release` in it; `cargo test` for its own tests.
+- `apps/cli`: the terminal launcher `askcat` and `askcat code` (Rust): `cargo build --release` in it; `cargo test` for its own tests.
 - `tests/`: `uv run python tests/test_plugin.py` (the plugin, with fake providers), `uv run python tests/test_outwards.py` (askcat-mcp and the
   terminal app against a real server, ports 8820–8823), `uv run python tests/test_files.py` (whose each file is, and what's
   ever deleted) and `uv run python tests/test_app.py` (the page
   in Chromium). A run keeps all its temporary files in one folder, and removes it and ends what it started, however it ends; `ASKCAT_KEEP_TMP=1` keeps the folder.
 
 `uv sync` and `uv run npm install` set it up. `uv run npm run build` builds the page, and `uv build --wheel apps/plugin` builds the
-wheel. Its shared parts come from [corecat](https://github.com/nda111/corecat), as its release files. A `vX.Y.Z` tag makes the release
-(`.github/workflows/release.yml`).
+wheel. Its shared parts come from [corecat](https://github.com/nda111/corecat), as its release files. A release's files are put on a draft by hand;
+a `vX.Y.Z` tag checks them against CI's own build and publishes the draft (`.github/workflows/release.yml`).
 
 ## Licence
 

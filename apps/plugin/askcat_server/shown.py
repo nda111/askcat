@@ -36,9 +36,10 @@ class Shown:
         self.changed, self.files, self.figures, self.now, self.wrong, self.undrawn = changed, [], [], {}, 0, ''
         self._put: list[str] = []
 
-    def file(self, node: dict, alt: str = '', tool: str = 'draw_picture', args: dict | None = None):
-        """A file of askcat's own, at this point of the answer. (`node`: as the storage has it.) `tool`, `args`: the call that made it, as the model is told of it later; by itself, a picture drawn from `alt`"""
-        call = {'tool': tool, **({'args': args} if args and len(json.dumps(args, ensure_ascii=False)) <= 4000 else {})} if tool != 'draw_picture' else {}
+    def file(self, node: dict, alt: str = '', tool: str = 'draw_picture', args: dict | None = None, chars: int | None = None):
+        """A file of askcat's own, at this point of the answer. (`node`: as the storage has it.) `tool`, `args`: the call that made it, as the model is told of it later; by itself, a picture drawn from `alt`.
+        `chars`: how many characters of text it has (make_file's: the model is told so after, with the answer)"""
+        call = {'tool': tool, **({'args': args} if args and len(json.dumps(args, ensure_ascii=False)) <= 4000 else {}), **({'chars': chars} if isinstance(chars, int) else {})} if tool != 'draw_picture' else {}
         if not any(f['node'] == node['id'] for f in self.files):
             self.files.append({'node': node['id'], 'name': node['name'], 'type': node.get('type') or '', 'size': node.get('size') or 0, 'own': True, **call})
         self._put.append(f"![{_line(alt) or _line(node['name'])}](askcat:{node['id']})")
@@ -66,6 +67,18 @@ class Shown:
         self.undrawn = why[:300]
         self.changed()
 
+    def verbatim(self, text: str, kind: str = '') -> bool:
+        """A tool's text, at this point of the answer, exactly as the tool gave it, as a code block (task 55, 22: BibTeX retyped by the model
+        came out other than bibcat's). Once for the same text. Whether it was put"""
+        text = str(text or '').strip('\n')
+        if not text or text in getattr(self, '_verbatim', ()):
+            return False
+        self._verbatim = (*getattr(self, '_verbatim', ()), text)
+        ticks = '`' * max(3, 1 + max((len(x) for x in re.findall('`+', text)), default=0))
+        self._put.append(f'{ticks}{re.sub(r"[^a-z0-9-]", "", kind.lower())}\n{text}\n{ticks}')
+        self.changed()
+        return True
+
     def placed(self) -> str:
         """What has been put there since it was last asked, for the answer's words"""
         out, self._put = self._put, []
@@ -73,6 +86,51 @@ class Shown:
 
     def told(self) -> dict:
         return {'files': self.files, 'figures': self.figures, 'doing': list(self.now.values()), 'undrawn': self.undrawn}
+
+
+class Unretyped:
+    """A model's words, without BibTeX of its own once bibcat's export is shown in the answer (task 57, N5: told only the keys, gemma4:e4b
+    still wrote entries again after the shown block, flattened, cut short or made up from what bibcat_find gave). Line by line: a ```bibtex
+    block, or an entry from its "@type{" line to the brace that closes it"""
+    ENTRY = re.compile(r'^\s*\S{0,80}?@[A-Za-z]+\s*[{(]')
+    FENCE = re.compile(r'^\s*`{3,}\s*(bibtex|bib|latex|tex)?\s*$', re.I)
+
+    def __init__(self):
+        self.on, self.held, self.depth, self.fenced, self.tail = False, '', 0, False, ''
+
+    def placed(self, text: str):
+        if re.search(r'^`{3,}bibtex$', text or '', re.M):
+            self.on = True
+
+    def _line(self, line: str) -> str:
+        if self.fenced:
+            if self.FENCE.match(line) and not re.search(r'bib|tex', line, re.I):
+                self.fenced = False
+            return ''
+        if self.depth > 0:
+            self.depth = max(0, self.depth + line.count('{') - line.count('}'))
+            return ''
+        if m := self.FENCE.match(line):
+            if m.group(1):
+                self.fenced = True
+                return ''
+        if self.ENTRY.match(line):
+            self.depth = max(0, line.count('{') - line.count('}'))
+            return ''
+        return line
+
+    def feed(self, more: str, last: bool = False) -> str:
+        if not self.on:
+            return more
+        self.held += more
+        *lines, self.held = self.held.split('\n')
+        out = ''.join(self._line(x + '\n') for x in lines)
+        if last:
+            out += self._line(self.held)
+            self.held = ''
+        out = re.sub(r'\n{3,}', '\n\n', self.tail + out)[len(self.tail):]  # (one empty line at most where an entry was left out)
+        self.tail = (self.tail + out)[-2:]
+        return out
 
 
 # ---------- the tools ----------
@@ -358,5 +416,7 @@ def history(messages: list, calls: bool, draws: bool, tools: set = frozenset()) 
             said.append({'role': 'assistant', 'content': rest})
         if said and not any(y.get('role') == 'tool' for y in said):  # (words alone: one message, as it was)
             said = [{'role': 'assistant', 'content': '\n\n'.join(y['content'] for y in said)}]
+        if said and m.get('id') is not None and (last := next((y for y in reversed(said) if y.get('role') == 'assistant'), None)):
+            last['id'] = m['id']  # (its id kept on its last part: what came of it is told after it, by its id (plugin.py's _with_outcomes))
         out += said or [m]
     return out, pictures

@@ -1,6 +1,6 @@
 """Settings → Tokens for agents, in Chromium: a token made with its scopes (read always; can't-be-undone only beside change), shown once, listed with
 its scopes and last use, ended; a device connected by its code (from the link the terminal prints): the name and address that asked shown, scopes
-chosen, allowed, the program given its token; a code said no to. English and Korean. The model is a fake. Ports 8852-8855.
+chosen, allowed, the program given its token; a code said no to; Claude Code and Codex: the askcat-mcp lines to add it to their settings, copied. English and Korean. The model is a fake. Ports 8852-8855.
 Run: uv run python tests/test_tokens_page.py [folder for pictures]"""
 import _folder  # (first)
 import functools, http.server, json, os, pathlib, socket, subprocess, sys, tempfile, threading, time
@@ -97,7 +97,7 @@ try:
 
     A = browse()
     def settings(page):
-        page.click('#import-open'); page.locator('#agent-tokens').wait_for(); page.locator('#agent-tokens').scroll_into_view_if_needed()
+        page.click('#import-open'); page.locator('#pane-data').wait_for(); page.click('#settings-tab-programs'); page.locator('#agent-tokens').wait_for(); page.locator('#agent-tokens').scroll_into_view_if_needed()
     settings(A)
     check(A.locator('#token-list').inner_text().strip() == 'No tokens yet.', 'none yet')
     A.click('#make-token-open'); A.fill('#token-name', 'Claude Code')
@@ -111,9 +111,18 @@ try:
     check(r.get('scopes') == ['read', 'change'] and r.get('name') == 'Claude Code', f'the token shown works, with its scopes ({r})')
     row = A.locator('#token-list [data-token]'); row.wait_for()
     check(row.locator('[data-scopes]').get_attribute('data-scopes') == 'read change' and 'Read · Change · Not used yet' in row.inner_text(), f'listed: name, scopes, last use ({row.inner_text()!r})')
-    A.click('#token-made-close'); check(A.locator('#token-value').count() == 0, 'shown once: gone when closed')
+    A.click('#token-made-close'); A.locator('#token-value').wait_for(state='detached'); check(A.locator('#token-value').count() == 0, 'shown once: gone when closed')
     A.keyboard.press('Escape'); A.locator('#settings').wait_for(state='detached'); settings(A)
     check(tok not in A.locator('#settings').inner_text(), 'not shown again')
+    # (Claude Code and Codex: right below the tokens, the lines to add askcat-mcp, placeholders only, each block copied)
+    h = A.locator('#harnesses'); A.click('#harnesses-how'); h.locator('[data-lines=token]').wait_for(); h.scroll_into_view_if_needed(); said = h.inner_text()
+    check(A.evaluate("document.querySelector('#agent-tokens').nextElementSibling?.id") == 'harnesses', 'Claude Code and Codex: just after Tokens for agents')
+    check('Claude Code and Codex' in said and 'claude mcp add --scope user askcat -- askcat-mcp' in said and 'codex mcp add askcat -- askcat-mcp' in said
+          and 'uv tool install askcat-mcp' in said and 'askcat login' in said, f'the lines to add askcat-mcp ({said!r})')
+    check('ASKCAT_TOKEN=YOUR_TOKEN' in said and 'https://your-server.example' in said and SRV not in said, 'placeholders only: no address or token of anyone')
+    h.locator('[data-lines=add] button').click(); A.locator('[data-sonner-toast]', has_text='Copied').first.wait_for()
+    check(A.evaluate('navigator.clipboard.readText()') == 'claude mcp add --scope user askcat -- askcat-mcp\ncodex mcp add askcat -- askcat-mcp', 'the lines copied as they are')
+    shot(A, 'harnesses.png')
     # (a device: as the terminal app begins it)
     robot = httpx.Client(base_url=SRV)
     d = robot.post('/api/askcat/device', json={'name': 'askcat-cli on laptop'}).json()
@@ -148,6 +157,8 @@ try:
     check('에이전트용 토큰' in said and '기기 연결' in said and '토큰 만들기' in said, f'Korean ({said[:80]!r})')
     K.click('#make-token-open'); shot(K, 'tokens-ko.png')
     check('되돌릴 수 없는 일' in K.locator('#make-token').inner_text(), 'Korean: the scopes')
+    K.click('#harnesses-how'); K.locator('#harnesses [data-lines=token]').wait_for(); said = K.locator('#harnesses').inner_text()
+    check('Claude Code와 Codex' in said and 'askcat login의 로그인' in said and 'codex mcp add askcat -- askcat-mcp' in said, f'Korean: Claude Code and Codex ({said[:80]!r})')
 finally:
     if p: p.stop()
     if server: server.terminate(); server.wait(10)

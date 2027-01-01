@@ -1,59 +1,68 @@
-//! askcat in the terminal: a screen over the askcat server (CSW Studio). Chats are the account's askcat chats, the same as on the web;
-//! the model's tools, keys and permissions stay on the server. `askcat code` starts OpenCode set up with the server and askcat-mcp.
+//! askcat in the terminal: a small launcher. It signs in to the askcat server (CSW Studio), and starts OpenCode set up with the server
+//! as its model provider and askcat-mcp (askcat's tools): plain `askcat` is `askcat code --with opencode`. It has no chat screen of its
+//! own (task 51: the full-screen chat went). Chats made in OpenCode are OpenCode's; after each run askcat sends a read-only copy of the
+//! changed ones to the askcat server, for askcat web's list ("In the terminal": sync.rs; `--no-sync`, `askcat code --sync off`).
 
 mod api;
-mod chat;
+mod ask;
 mod code;
 mod config;
-mod tui;
+mod sync;
 
 use api::{read_line, Api, VERSION};
-use chat::Chat;
 use config::Config;
 use std::io::Write;
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-const HELP: &str = "askcat: chat with your CSW Studio server's models in the terminal
+const HELP: &str = "askcat: OpenCode on your CSW Studio server's models, with your apps' tools (askcat-mcp)
 
 Usage:
-  askcat                       a new chat (the same as `askcat chat`)
-  askcat -c, --continue        go on with your newest chat (as on the web: made anywhere)
-  askcat -r, --resume          pick one of your chats to go on with (newest first; type to search)
-  askcat chat [-m MODEL] [-f FILE]…
-  askcat ask [-m MODEL] [-f FILE]… QUESTION   one question, the answer printed (kept as a chat; QUESTION - reads stdin)
-  askcat chats [WORDS…]        your chats, newest first; with words, those that have them
-  askcat open CHAT_ID          a chat drawn (its newest messages), then go on with it
+  askcat [OPENCODE ARGS…]      OpenCode, set up with askcat as its model provider and askcat-mcp (as `askcat code --with opencode`)
+  askcat -c, --continue        OpenCode's last session, continued (OpenCode's own --continue)
+  askcat -r, --resume SESSION  an OpenCode session by its id (OpenCode's own --session); OpenCode has no flag that lets you pick one:
+                               `askcat session list` lists them (OpenCode's own), or pick one inside OpenCode
+  askcat -m, --model MODEL     the askcat model OpenCode starts on (else your default: `askcat model`, else the server's)
+  askcat run [-c | -s SESSION] MESSAGE…   one message, the answer printed (OpenCode's own `run`)
+  askcat ask [-m MODEL] [--temp] QUESTION…  one question to askcat itself (`-`, or a pipe: from stdin), the answer printed as it's
+                               written; kept in askcat web's chats (--temp: nothing kept). If it needs your approval, it says where
+                               to open it in askcat web and ends with 3
+  askcat --web [--port 8096] [DIR]        OpenCode's web screen, on 127.0.0.1, with a password made for the run
+  askcat code [--with opencode|claude|codex] [THEIR ARGS…]   the same, or Claude Code or Codex with askcat-mcp (`askcat code --help`)
+  askcat code --default opencode|claude|codex                the one `askcat code` starts when --with isn't given
+  askcat --no-sync             this run's OpenCode sessions not sent to askcat web; `askcat code --sync off`: never (on: the default)
   askcat models                the models you may use (* the default)
   askcat model MODEL           the default model
   askcat login [--server URL] [--password [--user NAME] | --token TOKEN]
   askcat logout                the token ended on the server, and forgotten here
   askcat whoami
-  askcat code [--with opencode|claude|codex] [THEIR ARGS…]   a coding agent with askcat's tools (askcat-mcp)
-  askcat code --default opencode|claude|codex                the one started when --with isn't given
-  askcat code --with opencode --web [--port 8096] [DIR]     OpenCode's web screen, on 127.0.0.1, with a password for the run
   askcat --version
-  --plain                      no full screen: lines in and out (as it is anyway into a pipe or a file)
 
-On a terminal, a chat is a full screen: the answer drawn as it's written (Markdown, code coloured), thinking and tools folded
-(Ctrl+O opens them), a message box (Enter sends, Alt+Enter or Shift+Enter a new line, ↑/↓ what you sent, @FILE attaches, Esc stops
-an answer, Ctrl-C twice leaves), and /new, /resume, /chats, /model, /mode, /apps, /skills, /files, /title, /help, /quit (/help says
-more). Colours are the terminal's own; NO_COLOR leaves them out.
-Plain (--plain, or not a terminal): /model [MODEL], /attach FILE, /new, /chats [WORDS], /open CHAT_ID, /resume, /help, /quit; a line
-ending with \\ goes on to the next; Ctrl-C stops an answer being written (the server keeps what there is).
+Anything else after `askcat` goes to OpenCode as it is (its folder, its subcommands: `askcat models` is askcat's own, `askcat code
+models` OpenCode's). OpenCode keeps its sessions on this computer. After each run, askcat sends a read-only copy of the sessions that
+changed to your askcat server, shown in askcat web's list under \"In the terminal\": their titles, times, the last name of their folder
+(never its path) and their words, each tool as one short line (no tool output, no file). askcat web's chats aren't in OpenCode.
 
 Signing in: `askcat login` asks your server's address and shows a code; type it in askcat's Settings → Tokens for agents → Connect a
 device, choose what the program may do, and allow it. It keeps a token for askcat only (listed there, and ended there or by `askcat
 logout`). --password signs in with your username and password instead (the password isn't kept); --token takes a token made there.
-`askcat code` starts OpenCode, Claude Code or Codex with askcat's tools (--with, --default).
-The sign-in is kept in the file `askcat login` names; ASKCAT_SERVER and ASKCAT_TOKEN stand in for it.";
+The sign-in is kept in the file `askcat login` names; ASKCAT_SERVER and ASKCAT_TOKEN stand in for it. askcat-mcp reads it too, so
+Claude Code and Codex can reach your apps by it (askcat's Settings → Claude Code and Codex says how).";
+
+/// What askcat had before its own terminal chat went (task 51): said plainly, never passed on to OpenCode as a folder's name
+fn gone(cmd: &str) -> Option<String> {
+    let why = "askcat's own terminal chat is gone: `askcat` now starts OpenCode on your askcat models (askcat --help), and your askcat chats are on askcat web";
+    match cmd {
+        "chat" | "chats" | "open" | "--plain" => Some(format!("{cmd}: {why}. For one question: askcat ask \"QUESTION\".")),
+        _ => None,
+    }
+}
 
 fn main() {
     let _ = ctrlc::set_handler(|| {
-        if code::RUNNING.load(Ordering::SeqCst) {
+        if code::SYNCING.load(Ordering::SeqCst) {
+            std::process::exit(code::EXIT.load(Ordering::SeqCst)); // (OpenCode's run is over: its own exit code, the sending given up)
+        } else if code::RUNNING.load(Ordering::SeqCst) {
             // (Ctrl+C is the harness's own: askcat waits for it to end, then tidies up)
-        } else if chat::WRITING.load(Ordering::SeqCst) {
-            chat::STOP.store(true, Ordering::SeqCst);
         } else {
             eprintln!();
             std::process::exit(130);
@@ -78,71 +87,21 @@ fn signed_in() -> Result<(Config, Api), String> {
     Ok((c, api))
 }
 
-/// -m MODEL and -f FILE (any number) taken out of the arguments; the rest as they were
-/// (the model, the files, the rest)
-type Options = (Option<String>, Vec<PathBuf>, Vec<String>);
-
-fn options(args: &[String]) -> Result<Options, String> {
-    let (mut model, mut files, mut rest) = (None, vec![], vec![]);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "-m" | "--model" => model = Some(it.next().ok_or("-m: which model")?.clone()),
-            "-f" | "--file" => files.push(PathBuf::from(it.next().ok_or("-f: which file")?)),
-            _ => rest.push(a.clone()),
-        }
-    }
-    for f in &files {
-        if !f.is_file() {
-            return Err(format!("{}: no such file", f.display()));
-        }
-    }
-    Ok((model, files, rest))
-}
-
-/// The model a chat uses when none is named: the remembered default, else as askcat-web picks one (code::pick_model)
+/// The model used when none is named: the remembered default, else as askcat-web picks one (code::pick_model)
 fn default_model(c: &Config, api: &Api) -> Result<String, String> {
     if !c.model.is_empty() {
         return Ok(c.model.clone());
     }
-    code::pick_model(c, &api.models()?).ok_or_else(|| "there is no model to chat with on this server".into())
+    code::pick_model(c, &api.models()?).ok_or_else(|| "there is no model on this server".into())
 }
 
-fn run(mut args: Vec<String>) -> Result<i32, String> {
-    // (--plain: anywhere before a command that passes its arguments on (code), or a question's words)
-    let cut = args.iter().position(|a| a == "code" || a == "ask").unwrap_or(args.len());
-    let plain = args[..cut].iter().any(|a| a == "--plain") || !chat::screen_ok();
-    args = args.iter().enumerate().filter(|(i, a)| *i >= cut || *a != "--plain").map(|(_, a)| a.clone()).collect();
-    let cmd = args.first().map(String::as_str).unwrap_or("chat");
+fn run(args: Vec<String>) -> Result<i32, String> {
+    let cmd = args.first().map(String::as_str).unwrap_or("");
     let rest = if args.is_empty() { &args[..] } else { &args[1..] };
+    if let Some(why) = gone(cmd) {
+        return Err(why);
+    }
     match cmd {
-        "-c" | "--continue" | "-r" | "--resume" => {
-            let (c, api) = signed_in()?;
-            let (model, files, words) = options(rest)?;
-            if let Some(w) = words.first() {
-                return Err(format!("{w}: not known (askcat --help)"));
-            }
-            let resume = matches!(cmd, "-r" | "--resume");
-            if !plain {
-                let m = model.map_or_else(|| default_model(&c, &api), Ok).unwrap_or_default();
-                let server = c.server.clone();
-                tui::run(api, &server, &m, if resume { tui::Start::Resume } else { tui::Start::Continue }, files)?;
-                return Ok(0);
-            }
-            let id = if resume { pick_chat(&api)? } else { newest(&api)? };
-            let mut chat = match id {
-                Some(id) => Chat::open(&api, &id)?,
-                None => {
-                    eprintln!("{}", chat::dim("(no chats yet: a new one)"));
-                    Chat::new(&model.clone().map_or_else(|| default_model(&c, &api), Ok)?)
-                }
-            };
-            if let Some(m) = model {
-                chat.model = m;
-            }
-            chat::print_turns(&chat.turns);
-            talk_with(&api, chat, files)?;
-        }
         "-h" | "--help" | "help" => println!("{HELP}"),
         "-V" | "--version" | "version" => println!("askcat {VERSION}"),
         "login" => login(rest)?,
@@ -178,66 +137,26 @@ fn run(mut args: Vec<String>) -> Result<i32, String> {
             config::save(&c)?;
             println!("The default model is {want}.");
         }
-        "chats" => {
-            let (_, api) = signed_in()?;
-            list_chats(&api, &rest.join(" "))?;
-        }
-        "open" => {
-            let (_, api) = signed_in()?;
-            let id = rest.first().ok_or("which chat? (`askcat chats` lists them)")?;
-            let (model, files, _) = options(&rest[1..])?;
-            if !plain {
-                let (c, _) = signed_in()?;
-                let server = c.server.clone();
-                tui::run(api, &server, &model.unwrap_or_default(), tui::Start::Open(id.clone()), files)?;
-                return Ok(0);
-            }
-            let mut chat = Chat::open(&api, id)?;
-            if let Some(m) = model {
-                chat.model = m;
-            }
-            chat::print_turns(&chat.turns);
-            talk_with(&api, chat, files)?;
-        }
         "ask" => {
             let (c, api) = signed_in()?;
-            let (model, files, words) = options(rest)?;
-            let mut q = words.join(" ");
-            if q == "-" {
-                q = api::read_all_stdin();
-            }
-            if q.trim().is_empty() && files.is_empty() {
-                return Err("ask what?".into());
-            }
-            let mut chat = Chat::new(&model.map_or_else(|| default_model(&c, &api), Ok)?);
-            chat.send(&api, q.trim(), &files)?;
-            if chat.turns.last().is_some_and(|t| t.get("error").is_some()) {
-                return Ok(1);
-            }
-        }
-        "chat" => {
-            let (c, api) = signed_in()?;
-            let (model, files, words) = options(rest)?;
-            if !words.is_empty() {
-                return Err(format!("{}: not known (askcat --help)", words[0]));
-            }
-            let m = model.map_or_else(|| default_model(&c, &api), Ok)?;
-            if !plain {
-                let server = c.server.clone();
-                tui::run(api, &server, &m, tui::Start::New, files)?;
-                return Ok(0);
-            }
-            let chat = Chat::new(&m);
-            if !files.is_empty() {
-                return talk_with(&api, chat, files).map(|_| 0);
-            }
-            talk(&api, chat)?;
+            let a = ask::parse(rest)?;
+            let model = match &a.model {
+                Some(m) => m.clone(),
+                None => default_model(&c, &api)?,
+            };
+            return ask::run(&api, &model, &a);
         }
         "code" => {
             let (c, _) = signed_in()?;
             return Ok(code::run(&c, rest));
         }
-        other => return Err(format!("{other}: not known (askcat --help)")),
+        _ => {
+            // (plain `askcat`, and anything else: OpenCode, its arguments passed on)
+            let (c, _) = signed_in()?;
+            let mut with = vec!["--with".to_string(), "opencode".to_string()];
+            with.extend(args.iter().cloned());
+            return Ok(code::run(&c, &with));
+        }
     }
     Ok(0)
 }
@@ -320,176 +239,14 @@ fn login(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn day(ms: f64) -> String {
-    // (YYYY-MM-DD, UTC: enough to tell chats apart without a calendar library)
-    let days = (ms / 86_400_000.0).floor() as i64;
-    let (z, era) = { let z = days + 719_468; (z, if z >= 0 { z } else { z - 146_096 } / 146_097) };
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + if m <= 2 { 1 } else { 0 })
-}
-
-/// The account's newest chat (None: it has none)
-fn newest(api: &Api) -> Result<Option<String>, String> {
-    Ok(api.chats("", 1)?["chats"][0]["id"].as_str().map(String::from))
-}
-
-/// One of the account's chats, picked by its number (plain `askcat -r`): words search them, Enter alone takes the newest
-fn pick_chat(api: &Api) -> Result<Option<String>, String> {
-    let mut q = String::new();
-    loop {
-        let got = api.chats(&q, 20)?;
-        let chats = got["chats"].as_array().cloned().unwrap_or_default();
-        if chats.is_empty() {
-            if q.is_empty() {
-                return Ok(None);
-            }
-            eprintln!("No chat has those words.");
-        }
-        for (i, c) in chats.iter().enumerate() {
-            let sub = c["snippet"].as_str().filter(|s| !s.is_empty()).or(c["first"].as_str()).unwrap_or("");
-            eprintln!("{:>3}  {}  {}  {}", i + 1, tui::app::ago(c["at"].as_f64().unwrap_or(0.0), api::now_ms()), c["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("(untitled)"), chat::dim(c["model"].as_str().unwrap_or("")));
-            if !sub.is_empty() {
-                eprintln!("     {}", chat::dim(sub));
-            }
-        }
-        let Some(said) = ask_line("Which? (a number; words search; Enter: the first) ") else {
-            return Err("no chat picked".into());
-        };
-        let said = said.trim();
-        if said.is_empty() {
-            return Ok(chats.first().and_then(|c| c["id"].as_str()).map(String::from));
-        }
-        if let Ok(n) = said.parse::<usize>() {
-            if let Some(c) = chats.get(n.wrapping_sub(1)) {
-                return Ok(c["id"].as_str().map(String::from));
-            }
-            eprintln!("{n}: not in the list");
-            continue;
-        }
-        q = said.to_string();
-    }
-}
-
-fn list_chats(api: &Api, q: &str) -> Result<(), String> {
-    let got = api.chats(q, 30)?;
-    let chats = got["chats"].as_array().cloned().unwrap_or_default();
-    if chats.is_empty() {
-        println!("{}", if q.is_empty() { "No chats yet." } else { "No chat has those words." });
-    }
-    for c in &chats {
-        println!("{}  {}  {}", c["id"].as_str().unwrap_or(""), day(c["at"].as_f64().unwrap_or(0.0)), c["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("(untitled)"));
-        if let Some(s) = c["snippet"].as_str().filter(|s| !s.is_empty()) {
-            println!("    {}", chat::dim(s));
-        }
-    }
-    if got["more"].as_bool().unwrap_or(false) {
-        println!("{}", chat::dim("(more: narrow it with words)"));
-    }
-    Ok(())
-}
-
-fn talk(api: &Api, chat: Chat) -> Result<(), String> {
-    talk_with(api, chat, vec![])
-}
-
-/// The chat, a line at a time: the person's words, or a /command
-fn talk_with(api: &Api, mut chat: Chat, mut files: Vec<PathBuf>) -> Result<(), String> {
-    eprintln!("{}", chat::dim(&format!("{} · {} · /help for commands", if chat.id.is_some() { chat.title.as_str() } else { "a new chat" }, chat.model)));
-    loop {
-        let mut text = String::new();
-        let mut prompt = format!("{}> ", if files.is_empty() { String::new() } else { format!("[{} attached] ", files.len()) });
-        loop {
-            let Some(line) = ask_line(&prompt) else {
-                return Ok(());
-            };
-            if let Some(more) = line.strip_suffix('\\') {
-                text.push_str(more);
-                text.push('\n');
-                prompt = "… ".into();
-                continue;
-            }
-            text.push_str(&line);
-            break;
-        }
-        let t = text.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if let Some(c) = t.strip_prefix('/') {
-            let (name, arg) = c.split_once(' ').map(|(a, b)| (a, b.trim())).unwrap_or((c, ""));
-            match name {
-                "quit" | "exit" | "q" => return Ok(()),
-                "help" | "?" => eprintln!("/model [MODEL]  /attach FILE  /new  /chats [WORDS]  /open CHAT_ID  /resume  /quit"),
-                "resume" => match pick_chat(api).and_then(|id| id.ok_or_else(|| "no chats yet".to_string())).and_then(|id| Chat::open(api, &id)) {
-                    Ok(c) => {
-                        chat = c;
-                        files.clear();
-                        chat::print_turns(&chat.turns);
-                    }
-                    Err(e) => eprintln!("askcat: {e}"),
-                },
-                "model" if arg.is_empty() => {
-                    for m in api.models()? {
-                        let id = m["id"].as_str().unwrap_or("");
-                        eprintln!("{} {id}", if id == chat.model { "*" } else { " " });
-                    }
-                }
-                "model" => {
-                    if api.models()?.iter().any(|m| m["id"].as_str() == Some(arg)) {
-                        chat.model = arg.to_string();
-                        eprintln!("{}", chat::dim(&format!("(now {arg})")));
-                    } else {
-                        eprintln!("{arg}: not among your models (/model lists them)");
-                    }
-                }
-                "attach" | "a" => {
-                    let p = PathBuf::from(arg);
-                    if p.is_file() {
-                        files.push(p);
-                    } else {
-                        eprintln!("{arg}: no such file");
-                    }
-                }
-                "new" => {
-                    chat = Chat::new(&chat.model);
-                    files.clear();
-                    eprintln!("{}", chat::dim("(a new chat)"));
-                }
-                "chats" => {
-                    if let Err(e) = list_chats(api, arg) {
-                        eprintln!("askcat: {e}");
-                    }
-                }
-                "open" => match Chat::open(api, arg) {
-                    Ok(c) => {
-                        chat = c;
-                        files.clear();
-                        chat::print_turns(&chat.turns);
-                    }
-                    Err(e) => eprintln!("askcat: {e}"),
-                },
-                _ => eprintln!("/{name}: not known (/help)"),
-            }
-            continue;
-        }
-        match chat.send(api, t, &files) {
-            Ok(()) => files.clear(),
-            Err(e) => eprintln!("askcat: {e}"),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
-    fn days() {
-        assert_eq!(super::day(0.0), "1970-01-01");
-        assert_eq!(super::day(1_766_361_600_000.0), "2025-12-22");
-        assert_eq!(super::day(951_782_400_000.0), "2000-02-29");
+    fn what_went_is_said() {
+        for c in ["chat", "chats", "open", "--plain"] {
+            assert!(super::gone(c).is_some_and(|w| w.contains("askcat web")), "{c}");
+        }
+        assert!(super::gone("chat").unwrap().contains("askcat ask"));
+        assert!(super::gone("ask").is_none() && super::gone("run").is_none() && super::gone("-c").is_none() && super::gone("").is_none());
     }
 }

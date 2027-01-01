@@ -7,20 +7,28 @@ ROOM = 8192  # (tokens left for the answer, its reasoning too; no more than a qu
 
 def tokens(m: dict) -> int:
     """About how many tokens a message is, rather too many than too few (no count can be asked for beforehand): letters of the Latin kind
-    about four to a token, others one and a half; a picture or a sound so many"""
+    about four to a token, a digit one (gemma's and others' tokenizers split numbers into digits: a paper's tables and figures, some
+    sixth of its tokens), others one and a half; a picture or a sound so many"""
     c = m.get('content')
     parts = [{'type': 'text', 'text': c}] if isinstance(c, str) else [p for p in c or [] if isinstance(p, dict)]
     n = 8.0 + len(str(m.get('tool_calls') or '')) * 0.35
     for p in parts:
         if p.get('type') == 'text':
             t = p.get('text') or ''
-            plain = sum(x < '\u0080' for x in t)
-            n += plain * 0.3 + (len(t) - plain) * 0.7
+            plain, digits = sum(x < '\u0080' for x in t), sum(x in '0123456789' for x in t)
+            n += (plain - digits) * 0.3 + digits + (len(t) - plain) * 0.7
         elif p.get('type') == 'input_audio':
             n += min(6000, 200 + len((p.get('input_audio') or {}).get('data') or '') / 1700)  # (16 kHz, 16 bits: 25 a second)
         else:
             n += 800
     return int(n)
+
+
+def of_tools(tools) -> int:
+    """About how many tokens the tools given with a request are (their names, descriptions and parameters: read with the prompt, though
+    not among its messages)"""
+    import json
+    return tokens({'content': json.dumps(tools, ensure_ascii=False)}) if tools else 0
 
 
 def trim(messages: list, most: int, last: int = 1, measured: int | None = None) -> tuple[list, int]:

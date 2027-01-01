@@ -10,6 +10,8 @@ The server's own LLMs are the admin's: at whatever address the admin gives (127.
 import asyncio
 import ipaddress
 import os
+import re
+import unicodedata
 import socket
 from urllib.parse import urlsplit
 
@@ -30,15 +32,24 @@ def check_base(url: str) -> str:
     u = urlsplit((url or '').strip())
     if u.scheme != 'https' or not u.hostname or u.username or u.password or u.query or u.fragment:
         raise AddressError('a provider is at an https:// address')
+    host = unicodedata.normalize('NFKC', u.hostname).lower().rstrip('.')  # (a name with its root's dot is the same name; letters that stand for others, as them)
+    if not host.isascii():  # (a name in other letters is sent as its xn-- form: given so, it's checked as it is)
+        raise AddressError('a provider\'s address in plain letters (an international name in its xn-- form)')
     try:
-        literal = ipaddress.ip_address(u.hostname)
+        literal = ipaddress.ip_address(host)
     except ValueError:
         literal = None
     if literal is not None and not _public(str(literal)):
         raise AddressError('not a public address')
-    if literal is None and ('.' not in u.hostname or u.hostname.endswith(('.local', '.internal', '.lan', '.home.arpa', '.ts.net', '.localhost'))):
+    # (an address in another form than four numbers (127.1, 0x7f.0.0.1, 2130706433) is a number to the system, which it reads as one: never
+    # a name. A name's last part is never a number)
+    labels = host.split('.')
+    if literal is None and (not host or '.' not in host or ('.' + host).endswith(INSIDE) or NUMERIC.match(labels[-1]) or all(NUMERIC.match(x) for x in labels)):
         raise AddressError('not a public address')
     return url.strip().rstrip('/')
+
+
+NUMERIC = re.compile(r'^(?:0x[0-9a-f]*|[0-9]+)\Z')
 
 
 def check_local(url: str) -> str:

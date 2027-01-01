@@ -2,11 +2,11 @@
 export const memoryText = {
   en: {
     memory: 'Memory',
-    memoryText: 'Short facts about you that help in later chats. They’re kept on your server and told to the model you ask, an outside one too.',
+    memoryText: 'Kept on your server, and told to the model you ask.',
     memoryUse: 'Use memory',
-    memoryUseHint: 'Off: nothing is read, and nothing new is remembered. What’s there stays. A temporary chat never makes any; whether it reads them is chosen there.',
+    memoryUseHint: 'Off: nothing is read or remembered; what’s there stays.',
     memoryAuto: 'Make memories by itself',
-    memoryAutoHint: 'After an answer, one of the server’s own models reads what you wrote. Off: only what you ask to be remembered.',
+    memoryAutoHint: 'After an answer, one of the server’s own models reads what you wrote. Off: only what you ask it to remember.',
     memoryOpen: 'Memories',
     memoryNone: 'Nothing remembered yet. Say “remember that …” in a chat.',
     memorySearch: 'Search memories',
@@ -45,9 +45,9 @@ export const memoryText = {
   },
   ko: {
     memory: '메모리',
-    memoryText: '나중 채팅에 도움이 되는 나에 대한 짧은 사실이에요. 내 서버에 보관하고, 물어보는 모델에게 알려 줘요. 외부 모델이어도요.',
+    memoryText: '내 서버에 보관하고, 묻는 모델에게 알려 줘요.',
     memoryUse: '메모리 사용',
-    memoryUseHint: '끄면 읽지도, 새로 기억하지도 않아요. 있던 것은 그대로 둬요. 임시 채팅은 기억을 만들지 않고, 읽을지는 거기서 골라요.',
+    memoryUseHint: '끄면 읽지도 새로 기억하지도 않아요. 있던 것은 그대로예요.',
     memoryAuto: '스스로 기억하기',
     memoryAutoHint: '답한 뒤 서버의 모델이 내가 쓴 글을 읽어요. 끄면 기억해 달라고 한 것만 기억해요.',
     memoryOpen: '기억한 내용',

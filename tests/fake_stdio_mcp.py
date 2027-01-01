@@ -76,14 +76,15 @@ def main():
 '''
 
 
-def wheel(folder: Path) -> Path:
+def wheel(folder: Path, name: str = NAME, version: str = VERSION, requires=()) -> Path:
+    """`requires`: what its METADATA says it needs (Requires-Dist lines), as a dependency given by its URL"""
     folder.mkdir(parents=True, exist_ok=True)
-    dist = f"{NAME.replace('-', '_')}-{VERSION}"
+    dist = f"{name.replace('-', '_')}-{version}"
     files = {
         'askcat_fake_stdio/__init__.py': SERVER,
-        f'{dist}.dist-info/METADATA': f'Metadata-Version: 2.1\nName: {NAME}\nVersion: {VERSION}\n',
+        f'{dist}.dist-info/METADATA': f'Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n' + ''.join(f'Requires-Dist: {r}\n' for r in requires),
         f'{dist}.dist-info/WHEEL': 'Wheel-Version: 1.0\nGenerator: askcat-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
-        f'{dist}.dist-info/entry_points.txt': f'[console_scripts]\n{NAME} = askcat_fake_stdio:main\n',
+        f'{dist}.dist-info/entry_points.txt': f'[console_scripts]\n{name} = askcat_fake_stdio:main\n',
     }
     record = []
     for path, text in files.items():

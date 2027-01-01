@@ -4,7 +4,7 @@ account, as it was, in a new group, memories marked; the same export twice said,
 Everything here is made up. Nothing is sent to any model.
 Run: uv run python tests/test_export.py"""
 import _folder  # (first)
-import hashlib, io, json, os, secrets, tempfile, time, tracemalloc, zipfile
+import hashlib, io, json, os, re, secrets, tempfile, time, tracemalloc, zipfile
 from pathlib import Path
 for flag in ('CORECAT_NO_UPDATES', 'CORECAT_NO_DIALOG', 'CORECAT_NO_TAILSCALE', 'CORECAT_NO_MDNS'): os.environ.setdefault(flag, '1')
 os.environ['ASKCAT_OLLAMA_URL'] = 'http://ollama.test:11434'
@@ -125,6 +125,14 @@ ok('no server path in it', HOME not in md and str(DATA) not in md)
 r = c.get(f'/api/askcat/export/chat/{B}')
 ok('one with none: Markdown', r.status_code == 200 and r.headers['content-type'].startswith('text/markdown') and '# Greeting' in r.text or '# Plain one' in r.text, (r.headers, r.text))
 ok('one in the trash, a group, another\'s, none: not there', [c.get(f'/api/askcat/export/chat/{x}').status_code for x in (T, G1, 'nope')] == [404] * 3 and c2.get(f'/api/askcat/export/chat/{A}').status_code == 404)
+ok('in English by default: "You", the date in words', '**You** · ' in md and '**나**' not in md and re.search(r'\*\*You\*\* · [A-Z][a-z]{2} \d{1,2}, \d{4} \d\d:\d\d', md), md[:300])
+ko = zipfile.ZipFile(io.BytesIO(c.get(f'/api/askcat/export/chat/{A}?lang=ko').content)).read('Sourdough.md').decode()
+ok('?lang=ko: "나", the date in Korean, its notes too', '**나** · ' in ko and '**You**' not in ko and re.search(r'\d{4}년 \d{1,2}월 \d{1,2}일', ko) and '(실패했어요: ' in ko, ko[:300])
+r = c.get(f'/api/askcat/export/group/{G1}?lang=en')
+gz = zipfile.ZipFile(io.BytesIO(r.content)); gmd = gz.read('Bread/Sourdough/Sourdough.md').decode()
+ok('a group: its chats as Markdown in a zip, the groups in it as folders, each file once at the top', r.status_code == 200 and 'Recipes.zip' in r.headers['content-disposition']
+   and sorted(gz.namelist()) == ['Bread/Sourdough/Sourdough (2).md', 'Bread/Sourdough/Sourdough.md', 'files/cat.png', 'files/numbers.csv'] and '![cat.png](../../files/cat.png)' in gmd, gz.namelist())
+ok('a group in the trash, a chat, another\'s, none: not there as a group', [c.get(f'/api/askcat/export/group/{x}').status_code for x in (A, 'nope')] == [404] * 2 and c2.get(f'/api/askcat/export/group/{G1}').status_code == 404)
 
 # ---------- back, into another account (as on another server) ----------
 def run(cl, data: bytes, u, name='askcat.zip', label='{name}에서 가져온 대화 {day}', path='/api/askcat/import', **more):
@@ -236,5 +244,19 @@ left = DATA / 'askcat-import' / '9-left.part'; left.write_bytes(b'x'); os.utime(
 fresh = DATA / 'askcat-import' / '9-fresh.part'; fresh.write_bytes(b'x')
 ok('left over from before: off the disk in the tidy; a fresh one stays', I.tidy(DATA) == 1 and not left.exists() and fresh.exists())
 fresh.unlink()
+
+# ---------- task 57: tools named for people, in the export's language: never a raw tool name ----------
+ok('an app call: the app and the kind ("pdfcat · 변경 · 실패"); its own Korean name where it has one', E.call_words({'app': 'pdfcat', 'tool': 'pdfcat_annotate', 'kind': 'change', 'ok': False}, 'ko') == 'pdfcat · 변경 · 실패'
+   and E.call_words({'app': 'pdfcat', 'tool': 'pdfcat_annotate', 'kind': 'change', 'ok': True, 'label': {'ko': '형광펜'}}, 'ko') == 'pdfcat · 형광펜 (변경)'
+   and E.call_words({'app': 'bibcat', 'tool': 'bibcat_find', 'kind': 'read'}, 'en') == 'bibcat · read' and E.call_words({'tool': 'x'}, 'en') is None)
+ok('a workspace step in words: no "list_files"', E.step_words({'k': 'list_files', 'what': ''}, 'ko') == '파일 목록을 봄' and E.step_words({'k': 'run', 'what': 'ls', 'state': 'failed'}, 'en') == 'Ran: `ls` (failed)')
+md_ = E.markdown({'title': 'T', 'turns': [{'role': 'assistant', 'content': '답', 'at': 1, 'calls': [{'app': 'pdfcat', 'tool': 'pdfcat_list_files', 'kind': 'read', 'ok': True}],
+                                           'work': {'steps': [{'k': 'list_files', 'what': ''}]}}]}, {}, 'ko')
+ok('... in the chat\'s Markdown', '- pdfcat · 읽기' in md_ and '- 파일 목록을 봄' in md_ and 'list_files' not in md_ and 'list files' not in md_, md_)
+
+# (next-40-context: a call's arguments' shape kept with the answer, never in an export)
+shaped = {'role': 'assistant', 'content': '답', 'at': 1, 'calls': [{'app': 'bibcat', 'tool': 'bibcat_find', 'kind': 'read', 'ok': True, 'n': 0, 'alen': 17, 'ahash': 'abcdef012345'}]}
+out_ = json.dumps(E._turn(shaped, None)) + E.markdown({'title': 'T', 'turns': [shaped]}, {}, 'en')
+ok("a call's alen and ahash: not in the export's chat, nor its Markdown", 'alen' not in out_ and 'ahash' not in out_ and 'abcdef012345' not in out_ and 'bibcat · ' in out_, out_)
 
 print(f'test_export: {N[0]} checks passed')

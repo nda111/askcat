@@ -42,7 +42,7 @@ export function ChatPanel({ chat, panel, onClose, sheet, width, onWidth, onResiz
       <AnimatePresence initial={false}>
         <motion.div key={shown} {...fades} className="absolute inset-0 flex flex-col">
           {shown === 'find' ? <FindPane chat={of} sheet={sheet} width={width} onClose={onClose} />
-            : <ScrollArea firm slim className="min-h-0 flex-1"><div className="px-2 pb-3"><MilestoneList chat={of.id} items={of.milestones ?? []} onGo={(turn) => { if (sheet) onClose(); goToTurn(turn) }} /></div></ScrollArea>}
+            : <ScrollArea slim className="min-h-0 flex-1"><div className="px-2 pb-3"><MilestoneList chat={of.id} items={of.milestones ?? []} onGo={(turn) => { if (sheet) onClose(); goToTurn(turn) }} /></div></ScrollArea>}
         </motion.div>
       </AnimatePresence>
     </div>

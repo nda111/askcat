@@ -47,11 +47,21 @@ def _at(when: datetime.datetime) -> str:
     return when.strftime('%A, %Y-%m-%d, %H:%M')
 
 
-def stamp(now: datetime.datetime, gap: float = 0) -> str:
-    """(with the zone's name, how far it is from UTC, how far into the year; `gap`: ms since the question before, told where it's a while: models count badly)"""
+# (a question of days and dates: the coming days are told by name with it (task 55, 47: gemma4:e4b, told the day alone, got "the day before
+# Thursday", "the day after Friday" and the days until New Year wrong 0/5 each, with them 3-5/5). Only then: told with every question, they
+# cost its looking with the apps' tools (tests/real_app_picks.py: 6/15 Korean questions looked without them, 2/15 with))
+DATEISH = re.compile(r'요일|며칠|몇 ?일|날짜|내일|모레|글피|어제|그제|이번 ?주|다음 ?주|지난 ?주|주말|[월화수목금토일]요일|며칠|\d+ ?일 ?(후|뒤|전)|'
+                     r'\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|tomorrow|yesterday|date|dates|days? (until|till|from|left|ago|after|before)|'
+                     r'how many days|next week|this week|last week|what day)\b', re.I)
+
+
+def stamp(now: datetime.datetime, gap: float = 0, days_ahead: bool = False) -> str:
+    """(with the zone's name, how far it is from UTC, how far into the year; `gap`: ms since the question before, told where it's a while: models count badly;
+    `days_ahead`: the coming week's days by name and date)"""
     off, name = now.strftime('%z'), getattr(now.tzinfo, 'key', '')
     days = datetime.date(now.year, 12, 31).timetuple().tm_yday
-    return (f"[Time: {_at(now)} ({name + ', ' if name else ''}UTC{off[:3]}:{off[3:5]}), day {now.timetuple().tm_yday} of {days}"
+    ahead = '; next: ' + ', '.join((now + datetime.timedelta(days=k)).strftime('%a %m-%d') for k in range(1, 8)) if days_ahead else ''
+    return (f"[Time: {_at(now)} ({name + ', ' if name else ''}UTC{off[:3]}:{off[3:5]}), day {now.timetuple().tm_yday} of {days}{ahead}"
             + (f'; {_long(gap)} after the message before' if gap >= GAP else '') + ']')
 
 
@@ -69,7 +79,10 @@ def timed(messages: list, ats: list, tz: datetime.tzinfo | None, now: float) -> 
     for n, (i, at) in enumerate(zip(asks, ats)):
         line = ''
         if n == len(asks) - 1:
-            line = stamp(datetime.datetime.fromtimestamp(now, tz) if tz else datetime.datetime.fromtimestamp(now).astimezone(), now * 1000 - was if was else 0)
+            c_ = messages[i].get('content')
+            said = c_ if isinstance(c_, str) else ' '.join(p.get('text', '') for p in c_ or [] if isinstance(p, dict) and isinstance(p.get('text'), str))
+            line = stamp(datetime.datetime.fromtimestamp(now, tz) if tz else datetime.datetime.fromtimestamp(now).astimezone(), now * 1000 - was if was else 0,
+                         bool(DATEISH.search(said[:2000])))
         elif at is not None and (was is None or at - was >= GAP):
             try:
                 line = f'[Time: {_at(datetime.datetime.fromtimestamp(at / 1000, tz))}]'
@@ -84,7 +97,7 @@ def timed(messages: list, ats: list, tz: datetime.tzinfo | None, now: float) -> 
 
 class Unstamped:
     """An answer's beginning, without such a line, should a model begin with one"""
-    LINE = re.compile(r'\s*\[\\?[Tt]ime:[^\]\n]{0,160}\]\s*')  # (a small model writes it a little otherwise now and then)
+    LINE = re.compile(r'\s*\[\\?[Tt]ime:[^\]\n]{0,300}\]\s*')  # (a small model writes it a little otherwise now and then)
 
     def __init__(self):
         self.held, self.done = '', False
@@ -95,7 +108,7 @@ class Unstamped:
         self.held += more
         t = self.held.lstrip()
         like = re.sub(r'^\[\\?t?', lambda m: '[T' if m[0].endswith('t') else '[', t)
-        if not last and ('[Time:'.startswith(like) or (like.startswith('[Time:') and len(t) < 180 and not re.search(r'\]\s*\S|\n\S', t))):
+        if not last and ('[Time:'.startswith(like) or (like.startswith('[Time:') and len(t) < 320 and not re.search(r'\]\s*\S|\n\S', t))):
             return ''
         self.done, out = True, self.LINE.sub('', self.held, count=1) if like.startswith('[Time:') else self.held
         self.held = ''

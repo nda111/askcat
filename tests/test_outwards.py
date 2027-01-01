@@ -1,7 +1,6 @@
 """askcat outwards: what programs outside the browser read with an agent's token (askcat_server/outside.py), askcat-mcp (apps/mcp) over stdio
-and streamable HTTP, and the terminal app `askcat` (apps/cli, Rust): signing in with a token, the models, a chat kept among the account's
-chats (the server's answer in it), a file attached, a chat opened and gone on with, searching, `askcat code`'s setup and its launch (a
-stand-in `opencode`), signing out.
+and streamable HTTP, and the terminal launcher `askcat` (apps/cli, Rust): signing in with a token, the models, chats searched and read (made as askcat-web makes
+them), `askcat code`'s setup and its launch, plain `askcat` (OpenCode, `-c`, `-r` as OpenCode's own; a stand-in `opencode`), signing out.
 A real server (corecat-server with askcat's plugin) on 127.0.0.1:8900, a made-up Ollama on 8901, a made-up SearXNG on 8902, askcat-mcp's
 HTTP on 8903: no model, no GPU, no real key, nothing on the network. The CLI is built first (cargo; skipped, and said, if there's no cargo).
 ASKCAT_TEST_OPENCODE=<an opencode executable> also checks a real OpenCode reads the setup (its models, askcat-mcp connected).
@@ -214,7 +213,7 @@ def chat_of(cid):
 
 
 if CLI:
-    ok('not signed in: said', 'askcat login' in cli('chats', code=1).stderr)
+    ok('not signed in: said', 'askcat login' in cli('whoami', code=1).stderr)
     ok('a wrong token: refused, nothing kept', 'token' in cli('login', '--server', BASE, '--token', 'nope', code=1).stderr and not CONF.exists())
     out = cli('login', '--server', BASE + '/', '--token', tok).stdout
     ok('signed in', 'Signed in as boss' in out, out)
@@ -225,62 +224,34 @@ if CLI:
     cli('model', 'ollama/gemma4:e4b')
     ok('the default model kept', json.loads(CONF.read_text())['model'] == 'ollama/gemma4:e4b')
 
-    # (a question: a chat made among the account's, answered by the server, the answer kept there by the server)
-    r = cli('ask', 'hello there')
-    ok('the answer printed', 'I am alpha.' in r.stdout, r)
-    chats = agent.get('/api/askcat/chats').json()['chats']
-    ok('one chat, named by its first words (or by the light model, later)', len(chats) == 1 and chats[0]['title'] in ('hello there', 'I am alpha.'), chats)
-    cid = chats[0]['id']
-    c = till('the answer kept', lambda: (x := chat_of(cid)) and len(x['turns']) == 2 and x)
-    ok('the question and the answer, in order', [t['role'] for t in c['turns']] == ['user', 'assistant'] and c['turns'][1]['content'] == 'I am alpha.' and c['turns'][0]['content'] == 'hello there', c)
-    ok('the answer kept by the server itself', db.one("select 1 from sync_ops where user_id = ? and app = 'askcat' and op_id = ?", uid, 'answer-' + c['turns'][1]['id']))
-    place = [json.loads(r['body']) for r in db.q("select body from sync_ops where user_id = ? and app = 'askcat'", uid) if json.loads(r['body']).get('k') == 'place']
-    ok('put at the top of the list, as the web does', place and place[0]['id'] == cid and place[0]['rank'] == -1 and place[0]['parent'] is None, place)
-    ok('the web reads it as its own (the same changes)', db.one("select device from sync_ops where user_id = ? and app = 'askcat' and json_extract(body, '$.k') = 'turn' and json_extract(body, '$.turn.role') = 'user'", uid)['device'] == 'askcat-cli')
-
-    # (a file attached: put in askcat's space, read by the server for the model)
-    note = HOME / 'note.txt'
-    note.write_text('The secret word is periwinkle.\n')
-    before = len(OLL.bodies)
-    r = cli('ask', '-f', str(note), 'what is the secret word?')
-    ok('answered with a file', 'I am alpha.' in r.stdout, r)
-    ok('the model was sent the file', any('periwinkle' in json.dumps(b) for b in OLL.bodies[before:]), OLL.bodies[before:])
-    second = [x for x in agent.get('/api/askcat/chats').json()['chats'] if x['id'] != cid][0]
-    f = chat_of(second['id'])['turns'][0]['files'][0]
-    ok('the file in the chat, as the web keeps it', f['name'] == 'note.txt' and f['type'] == 'text/plain' and f['size'] == note.stat().st_size, f)
-    ok('a missing file: said before anything', 'no such file' in cli('ask', '-f', str(HOME / 'none.txt'), 'x', code=1).stderr)
-
-    # (a chat opened and gone on with: what was said is sent again)
-    before = len(OLL.bodies)
-    r = cli('open', cid, stdin='and one more thing\n/quit\n')
-    ok('the chat printed, then answered', 'hello there' in r.stdout and r.stdout.count('I am alpha.') == 2, r)
-    sent = next(b for b in OLL.bodies[before:] if 'and one more thing' in json.dumps(b))
-    said = [m['content'] for m in sent['messages'] if m['role'] in ('user', 'assistant')]
-    ok('the model got the chat so far', said[-3:][0].endswith('hello there') and said[-2] == 'I am alpha.' and said[-1].endswith('and one more thing'), said)
-    ok('four turns now', len(till('the second answer', lambda: (x := chat_of(cid)) and len(x['turns']) == 4 and x)['turns']) == 4)
-    r = cli('chat', stdin='first line \\\nsecond line\n/model\n/new\n/quit\n')
-    ok('a line going on to the next; /model lists', 'I am alpha.' in r.stdout and '* ollama/gemma4:e4b' in r.stderr, r)
+    # (chats made as askcat-web makes them (its changes, by the token): askcat's own terminal chat went in task 51)
+    def made(cid, title, turns, at):
+        ops = [{'id': f'chat-{cid}', 'body': {'k': 'chat', 'id': cid, 'title': title, 'model': 'ollama/gemma4:e4b', 'at': at}},
+               {'id': f'place-{cid}', 'body': {'k': 'place', 'id': cid, 'parent': None, 'rank': -1}}]
+        ops += [{'id': f'turn-{cid}-{i}', 'body': {'k': 'turn', 'chat': cid, 'turn': {'id': f'{cid}-t{i}', 'role': role, 'content': text, 'at': at + i}}} for i, (role, text) in enumerate(turns)]
+        agent.post('/api/askcat/sync/ops', json={'device': 'test', 'ops': ops}).raise_for_status()
+    now_ms = time.time() * 1000
+    cid = '0b8f6f2e-1111-4a6e-9c1e-000000000001'
+    made(cid, 'hello there', [('user', 'hello there'), ('assistant', 'I am alpha.'), ('user', 'and one more thing'), ('assistant', 'I am alpha.')], now_ms)
+    made('0b8f6f2e-1111-4a6e-9c1e-000000000002', 'first line', [('user', 'first line \nsecond line'), ('assistant', 'I am alpha.')], now_ms + 100)
+    ok('four turns', len(till('the chat', lambda: (x := chat_of(cid)) and len(x['turns']) == 4 and x)['turns']) == 4)
     multi = agent.get('/api/askcat/chats', params={'q': 'second line'}).json()['chats']
     ok('kept as one question of two lines', multi and chat_of(multi[0]['id'])['turns'][0]['content'] == 'first line \nsecond line', multi)
+    second = multi[0]
 
     # (searching)
     ok('chats searched by their words', [x['id'] for x in agent.get('/api/askcat/chats', params={'q': 'MORE thing'}).json()['chats']] == [cid])
     ok('the words found are shown', 'one more thing' in agent.get('/api/askcat/chats', params={'q': 'more thing'}).json()['chats'][0].get('snippet', ''))
-    ok('the CLI lists them, newest first', cli('chats').stdout.splitlines()[0].startswith(multi[0]['id']))
-    ok('nothing with other words', 'No chat has those words.' in cli('chats', 'zebra').stdout)
+    ok('newest first', agent.get('/api/askcat/chats').json()['chats'][0]['id'] == multi[0]['id'])
+    ok('nothing with other words', agent.get('/api/askcat/chats', params={'q': 'zebra'}).json()['chats'] == [])
+    ok('the CLI\'s own chat is gone, said plainly', all('askcat web' in cli(x, code=1).stderr for x in ('chats', 'open', 'chat')))
 
-    # (resuming: -c the newest, -r picked from the list; a chat's menus, as the web set them, sent with its next question)
+    # (a chat's menus, as the web set them, read with it)
     ok('the list says each chat\'s first line', next(x for x in agent.get('/api/askcat/chats').json()['chats'] if x['id'] == cid).get('first') == 'hello there')
     web.post('/api/askcat/sync/ops', json={'device': 'web', 'ops': [{'id': 'menus-1', 'body': {'k': 'chat', 'id': cid, 'title': 'hello there', 'model': 'ollama/gemma4:e4b', 'at': time.time() * 1000, 'mode': 'plan', 'reads': ['tabcat'], 'levels': {'tabcat': 'all', 'Bad Name': 'all'}, 'mcp': {'notes': 'read'}, 'skills': ['*']}}]}).raise_for_status()
-    ok("a chat's menus read with it", (lambda c: c['mode'] == 'plan' and c['reads'] == ['tabcat'] and c['skills'] == ['*'] and 'apps' not in c and c['levels'] == {'tabcat': 'all'} and c['mcp'] == {'notes': 'read'})(chat_of(cid)), chat_of(cid))
-    before = len(OLL.bodies)
-    r = cli('-c', stdin='going on\n/quit\n')
-    ok('-c: the newest chat printed, then answered', 'one more thing' in r.stdout and r.stdout.count('I am alpha.') == 3, r)
-    ok('-c: kept in that chat', len(till('the third answer', lambda: (x := chat_of(cid)) and len(x['turns']) == 6 and x)['turns']) == 6)
-    r = cli('-r', stdin='first line\n1\n/quit\n')
-    ok('-r: searched, picked by its number, printed', 'second line' in r.stdout and 'first line' in r.stderr, r)
+    ok("a chat's menus read with it; the old Apps switch's (reads, levels) left out (task 47)", (lambda c: c['mode'] == 'plan' and c['skills'] == ['*'] and not {'apps', 'reads', 'levels'} & set(c) and c['mcp'] == {'notes': 'read'})(chat_of(cid)), chat_of(cid))
     ok("the skills' names for the terminal app's /skills (an agent's token)", agent.get('/api/askcat/skills/names').json() == {'skills': [], 'new_chats': 'all'})
-    ok('a chat not there', agent.get('/api/askcat/chats/nope').status_code == 404 and 'no such chat' in cli('open', 'nope', code=1).stderr)
+    ok('a chat not there', agent.get('/api/askcat/chats/nope').status_code == 404)
     # (a chat in the trash isn't listed, nor opened)
     web.post('/api/askcat/sync/ops', json={'device': 'web', 'ops': [{'id': 'trash-1', 'body': {'k': 'trash', 'id': second['id'], 'at': time.time() * 1000}}]}).raise_for_status()
     ok('the trash not listed', second['id'] not in [x['id'] for x in agent.get('/api/askcat/chats').json()['chats']] and agent.get(f"/api/askcat/chats/{second['id']}").status_code == 404)
@@ -303,7 +274,7 @@ async def mcp_session(server):
 
 from askcat_mcp.server import chat_text
 said_ = chat_text({'id': 'c', 'title': 't', 'model': 'm', 'apps': ['dbcat', 'tabcat'], 'levels': {'dbcat': 'read'}, 'reads': ['bibcat'], 'mcp': {'notes': 'all'}, 'turns': []})
-ok("mcp: a chat read says its Apps menu: each app's level and its MCP servers", "apps on: dbcat (read only), tabcat (as the model's default), bibcat (read only, attached from), notes (MCP server, all)" in said_, said_)
+ok("mcp: a chat read says its MCP servers on; nothing of the old Apps switch (task 47)", "MCP servers on: notes (all)" in said_ and 'dbcat' not in said_ and 'bibcat' not in said_, said_)
 env = {**ENV, 'ASKCAT_SERVER': BASE, 'ASKCAT_TOKEN': tok}
 if not CLI:
     cid = 'none'
@@ -362,6 +333,35 @@ ok("a tool's own hints passed on unchanged; else from its kind (none: as a chang
    and (hinted['b'].read_only_hint, hinted['b'].destructive_hint) == (True, False) and (hinted['c'].read_only_hint, hinted['c'].destructive_hint) == (False, True)
    and (hinted['d'].read_only_hint, hinted['d'].destructive_hint) == (False, True), hinted)
 
+# (task 51: a change whose card has a view, from a program that can't draw it: its plan in plain words first, nothing done; the person's
+# typed reply read back (corecat's parse_text) against the view made again from the same arguments; ask_person never given to a token's chat)
+from corecat import views as V
+SORTED = []
+def _sort_card(u, a, lang):
+    return V.Card(text=f"Sort 3 files into {a['into']}:", view=V.view(V.checks('files', [('f1', 'a.pdf'), ('f2', 'b.pdf'), ('f3', 'c.pdf')], label='Files')))
+DBCAT.tool('sort', 'Sort files into a folder.', {'into': {'type': 'string'}}, kind='change', card=_sort_card)(lambda call: (SORTED.append(sorted(call.answer.ticked('files')) if call.answer else None), 'sorted')[1])
+async def plain():
+    async with Client(M.make(M.Askcat(BASE, codex_token))) as c:
+        tools_ = {t.name: t for t in (await c.list_tools()).tools}
+        return tools_, [await c.call_tool('db-cat_sort', a) for a in ({'into': 'Papers'}, {'into': 'Papers', 'askcat_answer': 'seven'}, {'into': 'Papers', 'askcat_answer': '1,3'})]
+codex_token = web.post('/api/askcat/tokens', json={'name': 'Plain', 'scopes': ['change']}, headers=SECRET).json()['token']
+apps_on(True); tools_, (first_, bad_, done_) = asyncio.run(plain()); apps_on(False)
+ok('mcp: a carded change lists askcat_answer beside its own arguments; one with no card as it was', 'askcat_answer' in tools_['db-cat_sort'].input_schema['properties']
+   and set(tools_['db-cat_move'].input_schema['properties']) == {'to'}, tools_['db-cat_sort'].input_schema)
+ok('mcp: first its plan in words, numbered, nothing done; a reply that can\'t be read: said what to type, nothing done', not first_.is_error and first_.content[0].text.startswith('Not done yet')
+   and '[x] 1. a.pdf' in first_.content[0].text and first_.content[0].text.count('Answer with the numbers') == 1 and bad_.is_error and 'numbers' in bad_.content[0].text and len(SORTED) == 1, (first_, bad_))
+ok('mcp: the reply read back: only what was kept is done', not done_.is_error and done_.content[0].text == 'sorted' and SORTED == [['f1', 'f3']], (done_, SORTED))
+
+async def _fits_all(user, words, session): return True
+fits_was, plugin._question_fits = plugin._question_fits, _fits_all
+def offered_in(client, **head):
+    rid = 'run-' + os.urandom(6).hex(); n_ = len(OLL.bodies)
+    client.post('/api/askcat/chat', json={'run': rid, 'model': 'ollama/gemma4:e4b', 'messages': [{'role': 'user', 'content': 'plan a trip'}]}, headers=head).raise_for_status()
+    till('its end', lambda: client.get(f'/api/askcat/chat/{rid}').json()['done'])
+    return {t['function']['name'] for b in OLL.bodies[n_:] for t in b.get('tools') or []}
+ok("ask_person: in a browser's chat (it draws the form), never in a chat asked with an agent's token (its program can't)", 'ask_person' in offered_in(web, **SECRET) and 'ask_person' not in offered_in(agent))
+plugin._question_fits = fits_was
+
 # (streamable HTTP, on this computer)
 p = subprocess.Popen([str(MCP), '--http', '--port', str(MCP_PORT)], env=env, stderr=subprocess.PIPE, text=True)
 try:
@@ -393,13 +393,22 @@ if CLI:
     ok('code: no OpenCode, how to get it said', 'https://opencode.ai' in r.stderr and 'npm install -g @opencode/cli' in r.stderr, r.stderr)
     bin_ = HOME / 'bin'; bin_.mkdir()
     seen = HOME / 'seen.json'
-    (bin_ / 'opencode').write_text(f'#!/bin/sh\n{sys.executable} -c "import json, os, sys; json.dump({{\'args\': sys.argv[1:], \'conf\': os.environ.get(\'OPENCODE_CONFIG_CONTENT\'), \'tok\': os.environ.get(\'ASKCAT_TOKEN\')}}, open(\'{seen}\', \'w\'))" "$@"\nexit 3\n')
+    # ((after a run askcat asks it for its sessions, to send them: the stand-in has none, and keeps what the run itself was given))
+    (bin_ / 'opencode').write_text(f'#!/bin/sh\n[ "$1 $2" = "--standalone session" ] && echo [] && exit 0\n{sys.executable} -c "import json, os, sys; json.dump({{\'args\': sys.argv[1:], \'conf\': os.environ.get(\'OPENCODE_CONFIG_CONTENT\'), \'tok\': os.environ.get(\'ASKCAT_TOKEN\')}}, open(\'{seen}\', \'w\'))" "$@"\nexit 3\n')
     (bin_ / 'opencode').chmod(0o755)
     (bin_ / 'askcat-mcp').symlink_to(MCP)
     r = cli('code', 'some/project', env={'PATH': f'{bin_}:/usr/bin:/bin'}, code=3)
     s = json.loads(seen.read_text())
     ok("code: OpenCode started with its own server, the setup, the token in its environment; its exit code passed on",
        s['args'] == ['--standalone', 'some/project'] and json.loads(s['conf'])['mcp']['servers']['askcat']['command'] == [str(bin_ / 'askcat-mcp')] and s['tok'] == tok, s)
+    cli(env={'PATH': f'{bin_}:/usr/bin:/bin'}, code=3)
+    ok('plain askcat: OpenCode, as askcat code --with opencode', json.loads(seen.read_text())['args'] == ['--standalone'])
+    cli('-c', env={'PATH': f'{bin_}:/usr/bin:/bin'}, code=3)
+    ok("-c: OpenCode's own --continue", json.loads(seen.read_text())['args'] == ['--standalone', '-c'])
+    cli('-r', 'ses_1', 'run', 'hi', env={'PATH': f'{bin_}:/usr/bin:/bin'}, code=3)
+    ok("-r SESSION: OpenCode's --session", json.loads(seen.read_text())['args'] == ['--standalone', '--session', 'ses_1', 'run', 'hi'])
+    r = cli('-r', env={'PATH': f'{bin_}:/usr/bin:/bin'}, code=2)
+    ok('-r without a session: OpenCode has no picker flag, said plainly', 'askcat session list' in r.stderr, r.stderr)
     oc = os.environ.get('ASKCAT_TEST_OPENCODE')
     if oc:  # (a real OpenCode, in a folder of its own: its models from the setup, askcat-mcp connected)
         och = HOME / 'oc'; och.mkdir()
@@ -426,7 +435,7 @@ if CLI:
     row = db.one('select client, apps from sessions where token = ?', __import__('corecat.auth', fromlist=['x']).token_hash(new_tok))
     ok('signed in with the password: a token for askcat only', 'Signed in as boss' in r.stdout and row['client'].startswith('askcat-cli: askcat-cli') and json.loads(row['apps']) == ['askcat'], (r, dict(row)))
     ok("the password's own sign-in not kept", cookies() == had, (had, cookies()))
-    ok('the new token works', 'I am alpha.' in cli('ask', 'again').stdout)
+    ok('the new token works', cli('whoami').stdout.strip() == f'boss on {BASE}')
     from corecat import totp
     db.run('update users set totp_secret = ? where id = ?', (sec := totp.new_secret()), uid)
     code_now = totp._code(sec, int(time.time() // 30))
@@ -452,7 +461,7 @@ if CLI:
     ok('device login: the code and where to type it shown, the name the program gave seen in the browser',
        'Connect a device' in out and f"https://askcat.example/#device/{code.replace('-', '')}" in out and seen['name'] == 'askcat-cli on testbox', (out, seen))
     ok('device login: signed in, with the scopes chosen there said', rc == 0 and 'Signed in as boss' in out and 'allowed to: read, change' in out, (rc, out, err))
-    ok('device login: the token works', 'I am alpha.' in cli('ask', 'and now?').stdout)
+    ok('device login: the token works', '* ollama/gemma4:e4b' in cli('models').stdout)
     rc, out, err, seen, code = device_login(False)
     ok('device login: not allowed, said; the sign-in before kept', rc == 1 and 'not allowed' in err and cli('whoami').returncode == 0, (rc, err))
 
@@ -502,11 +511,19 @@ if CLI:
             ok('a real Claude Code, not signed in: askcat-mcp started with the server and the token; its own sign-in left to it',
                f'ASKCAT_TOKEN={tok_now}' in got_env and f'ASKCAT_SERVER={BASE}' in got_env and 'Not logged in' in r.stdout + r.stderr, (r.returncode, r.stdout, r.stderr, got_env))
 
+    # (askcat ask: one question, the answer printed as it's written, the chat kept in askcat web's list; --temp: nothing kept)
+    r = cli('ask', 'Say who you are, from the terminal.')
+    ok('ask: the answer printed', r.stdout == 'I am alpha.\n', r)
+    asked = till('the chat', lambda: agent.get('/api/askcat/chats', params={'q': 'from the terminal'}).json()['chats'])
+    ok('ask: kept among the chats, the question and its answer', [t['content'] for t in chat_of(asked[0]['id'])['turns']] == ['Say who you are, from the terminal.', 'I am alpha.'] and len(asked) == 1, asked)
+    r = cli('ask', '--temp', '-', stdin='A temporary question from the terminal')
+    ok('ask --temp, from stdin: answered, nothing kept', r.stdout == 'I am alpha.\n' and agent.get('/api/askcat/chats', params={'q': 'temporary question'}).json()['chats'] == [], r)
+
     # (signing out: the token ended on the server)
     last = json.loads(CONF.read_text())['token']
     cli('logout')
     ok('signed out: the token ended there', httpx.get(f'{BASE}/api/core/me', headers={'Authorization': f'Bearer {last}'}).status_code == 401 and json.loads(CONF.read_text())['token'] == '')
-    ok('signed out: said again', 'askcat login' in cli('chats', code=1).stderr)
+    ok('signed out: said again', 'askcat login' in cli('whoami', code=1).stderr)
 
 srv.should_exit = True
 OLL.stop(); search.shutdown()

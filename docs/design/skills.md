@@ -47,6 +47,19 @@ words of task 37). Settings downloads it as a zip of its folder. `askcat code` p
 skills in the working folder (Claude Code `.claude/skills/`, OpenCode `.opencode/skills/`, Codex `.agents/skills/`, as their docs say),
 never over a file or folder that's there, and takes it away after the run if it's still as it was put.
 
+## 4b. The apps' own skills (corecat 1.12.0)
+- An app ships `skills/<name>/SKILL.md` (and text under `references/`; no scripts) in its plugin's package. corecat reads them once as
+  the server starts and lists them for an account (`core.tools.skills(user)`: the running apps the admin hasn't turned off); askcat
+  leaves out those of apps its own admin keeps from the account (askcat_app_tools), and names each `<app>:<name>`.
+- On in every chat, temporary ones and AskBox questions too; the chat's Skills menu turns one off with `-<app>:<name>` in the chat's
+  `skills` (no new field, no table). Settings lists them read-only (GET /skills: `apps`).
+- The `skill` tool loads one's body (corecat gives it without its frontmatter) and reads a file of it through
+  `core.tools.skill_file`, which answers only for the files it lists. `change_skill` refuses `<app>:` names.
+- corecat gives only `name` and `description` of the frontmatter, so an app's `allowed-tools` doesn't narrow anything.
+- The server's own models: `apppicks.pick_skills` tells only those near the question (SKILL_LOW 0.50, within SKILL_NEAR 0.05 of the
+  nearest, 3 at most; tests/real_skill_picks.py, bge-m3); the others on in the chat can still be loaded by name. No embedding model:
+  all are told. Outside models: all.
+
 ## 5. Limits
 - The frontmatter is read by a small YAML reader of askcat's (the server has no YAML library): plain, quoted and block values, a map,
   a list. Anything else is said as a problem, never guessed.

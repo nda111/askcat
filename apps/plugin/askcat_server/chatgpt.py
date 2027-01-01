@@ -7,6 +7,10 @@ developers.openai.com/siwc/token-sharing-open-source, read 2026-12-22).
   own (made at random as it's made), and that key is kept wrapped for each browser (its X-Askcat-Secret) or agent's token that may use it,
   and, locked in the browser with the person's vault, for other browsers of theirs. So the server can open the tokens only while it answers
   one of those, and nobody reading its database (the admin included) can. They're never sent to a page, put in an address, or logged.
+- **In the apps' command windows** (next-49: the person asked for it). A question from another app's page brings no browser's key, so the
+  sign-in's key, as one of the account's browsers or agents last opened it, is held in the server's memory only (`for_windows`), for that
+  account alone, WINDOW_KEEP seconds from when one of them last opened it; never written down. Till then (and after the server starts again) the plan is
+  not among the windows' models.
 - **Signing in from another device.** The page asks the server to start: the server makes the state, nonce and PKCE, holds them for
   ATTEMPT seconds, starts a listener at 127.0.0.1 on a free port (OpenAI takes only a loopback address, only its port varying), and gives
   the page the address to open. A browser on the server's own computer comes back to that listener, which finishes it by itself; a browser
@@ -201,6 +205,10 @@ def _bound(uid: int, holder: str = '') -> str:
     return f'chatgpt:{uid}:{holder}' if holder else f'chatgpt:{uid}'
 
 
+WINDOW_KEEP = 24 * 3600.0
+_windows: dict[int, tuple[str, float]] = {}  # (account -> (the sign-in's key as last opened by one of its browsers or agents, when): memory only)
+
+
 def key_of(db, uid: int, secret, holder) -> str | None:
     """The sign-in's own key, opened for this holder (None: not kept for it)"""
     if not holder:
@@ -209,9 +217,47 @@ def key_of(db, uid: int, secret, holder) -> str | None:
     if not w:
         return None
     try:
-        return keys.unwrap(secret, w['wrapped'], _bound(uid, holder))
+        k = keys.unwrap(secret, w['wrapped'], _bound(uid, holder))
     except keys.WrapError:
         return None
+    _windows[uid] = (k, time.monotonic())
+    return k
+
+
+def for_windows(db, uid: int) -> str | None:
+    """The key for a question from an app's command window, of this account only: as one of its own browsers or agents opened it last,
+    WINDOW_KEEP at most, and only while it still opens the account's sign-in"""
+    got = _windows.get(uid)
+    if not got or time.monotonic() - got[1] > WINDOW_KEEP:
+        _windows.pop(uid, None)
+        return None
+    if not opens(db.one('select * from askcat_chatgpt where user_id = ?', uid), got[0]):
+        _windows.pop(uid, None)
+        return None
+    return got[0]
+
+
+# (next-49: the plan's models as last listed with its key: their ids and names only, nothing secret, for the command windows to show
+# them by name while no key is held for them (after the server starts again). Kept among the sign-in's rows under a holder no browser
+# or token has ('b:…', 't:…'), so it goes with the sign-in: as it's disconnected (clear), signed into another account, or the account is deleted)
+MODELS_HOLDER = 'models'
+
+
+def keep_models(db, uid: int, models: list[dict]):
+    got = [{'id': str(m['id'])[:200], 'name': str(m.get('name') or m['id'])[:200]} for m in models[:50] if isinstance(m, dict) and m.get('id')]
+    if got and db.one('select 1 x from askcat_chatgpt where user_id = ? and box is not null', uid):
+        db.run('insert into askcat_chatgpt_keys (user_id, holder, wrapped, made_at) values (?, ?, ?, ?) on conflict(user_id, holder) do update set wrapped = excluded.wrapped, made_at = excluded.made_at',
+               uid, MODELS_HOLDER, json.dumps({'models': got, 'default': got[0]['id']}), time.time())
+
+
+def kept_models(db, uid: int) -> dict:
+    """{models: [{id, name}], default}: as keep_models kept them last; empty: none"""
+    row = db.one('select wrapped from askcat_chatgpt_keys where user_id = ? and holder = ?', uid, MODELS_HOLDER)
+    try:
+        got = json.loads(row['wrapped']) if row else {}
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) and isinstance(got.get('models'), list) else {}
 
 
 def keep_key(db, uid: int, secret: str, holder: str, k: str):
@@ -240,6 +286,7 @@ def forget_holder(db, holder: str):
 
 def clear(db, uid: int, state: str = ''):
     """The tokens gone, and every copy of their key; who it was and OpenAI's client kept for the next sign-in"""
+    _windows.pop(uid, None)
     with db.all_or_nothing():
         db.run("update askcat_chatgpt set box = null, sealed = null, state = ?, changed_at = ? where user_id = ?", state, time.time(), uid)
         db.run('delete from askcat_chatgpt_keys where user_id = ?', uid)
@@ -630,6 +677,9 @@ def to_responses(req: dict) -> dict:
             out['tool_choice'] = req['tool_choice']
     if req.get('think') in ('low', 'medium', 'high'):
         out['reasoning'] = {'effort': req['think'], 'summary': 'auto'}
+    else:  # (off: the least it takes (said nothing, a plan's model reasons at its default, unseen). "low": "minimal" is refused by the
+        # gpt-5.1 models and later, and by the codex ones; "none" by gpt-5 and the codex ones)
+        out['reasoning'] = {'effort': 'low'}
     return out
 
 

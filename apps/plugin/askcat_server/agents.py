@@ -73,6 +73,8 @@ LIFE = 600          # (seconds a code lasts)
 INTERVAL = 3        # (seconds the program waits between asks)
 OPEN_PER_ADDRESS = 5
 ASKED_PER_ADDRESS = (20, 600)   # (codes asked for from an address, in so many seconds)
+ASKED_ALL = (200, 600)          # (codes asked for from anywhere, in so many seconds: behind a proxy that doesn't say who's asking, all are one address)
+OPEN_ALL = 100                  # (codes waiting at once, from anywhere)
 WRONG_PER_ACCOUNT = (5, 3600)   # (codes typed wrong by an account, in so many seconds: then none for that while)
 
 
@@ -97,6 +99,7 @@ class Devices:
         self.by_hash: dict[str, dict] = {}   # (the device code's hash -> its record)
         self.by_code: dict[str, str] = {}    # (the code shown -> the device code's hash)
         self.asked: dict[str, deque] = defaultdict(deque)
+        self.all: deque = deque()
         self.wrong: dict[int, deque] = defaultdict(deque)
 
     def _sweep(self, now: float):
@@ -109,12 +112,19 @@ class Devices:
         now = time.time()
         with self.mx:
             self._sweep(now)
+            for a in [a for a, x in self.asked.items() if not x or now - x[-1] > ASKED_PER_ADDRESS[1]]:
+                self.asked.pop(a, None)
+            while self.all and now - self.all[0] > ASKED_ALL[1]:
+                self.all.popleft()
+            if len(self.all) >= ASKED_ALL[0] or sum(1 for r in self.by_hash.values() if r['state'] == 'pending' and r['until'] > now) >= OPEN_ALL:
+                raise Refused(429, 'too many sign-ins begun on this server: wait a few minutes')
             q = self.asked[ip]
             while q and now - q[0] > ASKED_PER_ADDRESS[1]:
                 q.popleft()
             if len(q) >= ASKED_PER_ADDRESS[0] or sum(1 for r in self.by_hash.values() if r['ip'] == ip and r['state'] == 'pending' and r['until'] > now) >= OPEN_PER_ADDRESS:
                 raise Refused(429, 'too many sign-ins begun from here: wait a few minutes')
             q.append(now)
+            self.all.append(now)
             while True:
                 code = ''.join(secrets.choice(LETTERS) for _ in range(8))
                 if code not in self.by_code:

@@ -1,16 +1,18 @@
-// The other apps' tools in a chat (step 2): the message box's Apps menu, which turns them on for the chat (off by default), and the
-// marks for what came of them. What runs, and what's asked first, is the server's to say (apptools.py, perm.py)
+// The other apps' tools (step 2; task 47): no switch in a chat, the list of them in Settings, the message box's menu of outside MCP
+// servers, and the marks for what came of them. What runs, and what's asked first, is the server's to say (apptools.py, apppicks.py, perm.py)
 import { Button } from '@corecat/ui/components/button'
 import { ChoiceMenu, type Choice } from '@corecat/ui/components/choice-menu'
 import { cn } from 'cn'
-import { Blocks, Check } from 'lucide-react'
-import { useEffect, useSyncExternalStore } from 'react'
-import { toolApps, type AppLevel, type OtherApp, type ToolApp } from './api'
+import { Grows } from '@corecat/ui/components/grows'
+import { Blocks, Check, ChevronDown, Plug } from 'lucide-react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { toolApps, type OtherApp, type ToolApp } from './api'
 import type { AskedFrom, Imported } from './chats'
 import { t } from './i18n'
 import { ImportMark } from './Import'
 import { useMenuFocus } from './menuFocus'
 import { mcpChoices, mcpLit, mcpPressed, useMcpServers } from './Mcp'
+import { More, Section } from './Settings'
 import type { McpOn } from './chats'
 
 // (the apps with tools, as the server says: read once, and again as the page comes back to the front)
@@ -39,46 +41,72 @@ export function AppDot({ app, className }: { app: string; className?: string }) 
   return <span aria-hidden className={cn('inline-block size-2.5 shrink-0 rounded-full', !c && 'bg-muted-foreground', className)} style={c ? { background: `light-dark(${c[0]}, ${c[1]})` } : undefined} />
 }
 
-/** An app's level in a chat: as set there, else Read only with the server's own models and All with outside ones (apptools.level) */
-export const levelIn = (levels: Record<string, AppLevel>, app: string, local: boolean): AppLevel => levels[app] ?? (local ? 'read' : 'all')
-const LEVEL = 'level:' // (a row of the menu that sets an app's level: level:<app>:<read|all>)
-
-export function AppsPicker({ on, reads, onChange, levels, local, onLevel, mcp = {}, onMcp }: { /** the apps turned on in the chat */ on: string[]; /** those something was attached from: their reading tools only */ reads: string[]; onChange: (to: string[]) => void
-  /** each app's level as set in the chat; `local`: the chat's model is the server's own (its default: Read only) */ levels: Record<string, AppLevel>; local: boolean; onLevel: (app: string, to: AppLevel) => void
-  /** (the outside MCP servers: a list of their own after the apps, each Read only or All too, Mcp.tsx) */ mcp?: McpOn; onMcp?: (to: McpOn) => void }) {
-  const list = useToolApps(), back = useMenuFocus(), servers = useMcpServers()
-  if (!list.length && !servers.length) return null
-  const lit = list.filter((a) => !a.admin && (on.includes(a.name) || reads.includes(a.name)))
-  // (an app on with tools that change things: its two levels under it)
-  const levelled = (a: ToolApp) => on.includes(a.name) && !a.admin && a.changes
-  const word = (l: AppLevel) => t(l === 'read' ? 'appReadOnly' : 'appAll')
-  const options: Choice<string>[] = list.flatMap((a) => {
-    const isOn = on.includes(a.name) && !a.admin, now = levelIn(levels, a.name, local)
-    const row: Choice<string> = { value: a.name, label: a.name, icon: isOn ? <Check className="size-4" /> : <AppDot app={a.name} className="m-[3px]" />, ...(a.admin && { disabled: true }),
-      hint: a.admin ? t('appAdmin') : isOn ? `${t('appOn')} · ${a.changes ? word(now) : t('appOnlyReads')}` : reads.includes(a.name) ? t('appReads') : t(a.changes ? 'appChanges' : 'appOnlyReads') }
-    if (!levelled(a)) return [row]
-    return [row, ...(['read', 'all'] as const).map((l) => ({ value: `${LEVEL}${a.name}:${l}`, label: word(l), depth: 1, hint: t(l === 'read' ? 'appReadOnlyHint' : 'appAllHint'),
-      icon: now === l ? <Check className="size-4" /> : <span className="size-4" /> }))]
-  })
-  options.push(...(onMcp ? mcpChoices(servers, mcp) : []))
-  const mcpOn = onMcp ? mcpLit(servers, mcp) : []
-  const named = (a: ToolApp) => (levelled(a) ? t('appLevelOf', { app: a.name, level: word(levelIn(levels, a.name, local)) }) : a.name)
-  const names = [...lit.map(named), ...mcpOn.map((s) => t('appLevelOf', { app: s.name, level: word(mcp[s.name]!) }))]
+/** The message box's menu of the outside MCP servers (Mcp.tsx: each off, Read only or All in the chat). CSW Studio's own apps have no
+ *  switch (task 47): every one the account may use is there in every chat, and the server gives a question the tools it needs */
+export function McpPicker({ mcp, onMcp }: { mcp: McpOn; onMcp: (to: McpOn) => void }) {
+  const back = useMenuFocus(), servers = useMcpServers()
+  if (!servers.length) return null
+  const mcpOn = mcpLit(servers, mcp)
+  const word = (l: 'read' | 'all') => t(l === 'read' ? 'appReadOnly' : 'appAll')
+  const names = mcpOn.map((s) => t('appLevelOf', { app: s.name, level: word(mcp[s.name]!) }))
   const says = names.length ? t('appsOn', { names: names.join(', ') }) : t('apps')
-  const pick = (v: string) => {
-    const m = mcpPressed(v, mcp)
-    if (m) return onMcp?.(m)
-    if (!v.startsWith(LEVEL)) return onChange(on.includes(v) ? on.filter((x) => x !== v) : [...on, v])
-    const [app, l] = v.slice(LEVEL.length).split(':') as [string, AppLevel]
-    onLevel(app, l)
-  }
   return (
-    <ChoiceMenu fit side="top" label={t('appsText')} value="" options={options} onChange={pick}>
-      <Button {...back} size="icon-sm" variant="ghost" id="apps" data-apps={lit.map((a) => a.name).join(' ')} data-levels={lit.filter(levelled).map((a) => `${a.name}:${levelIn(levels, a.name, local)}`).join(' ')} data-mcp={mcpOn.map((s) => `${s.name}:${mcp[s.name]}`).join(' ')} aria-label={says} title={says} className={cn('relative shrink-0 rounded-full', names.length > 0 && 'bg-selected text-primary')}>
-        <Blocks />
-        {lit.length > 0 && <span className="absolute right-0.5 bottom-0.5 flex gap-px">{lit.slice(0, 3).map((a) => <AppDot key={a.name} app={a.name} className="size-1.5" />)}</span>}
+    <ChoiceMenu fit side="top" label={t('appsText')} value="" options={mcpChoices(servers, mcp)} onChange={(v) => { const m = mcpPressed(v, mcp); if (m) onMcp(m) }}>
+      <Button {...back} size="icon-sm" variant="ghost" id="apps" data-mcp={mcpOn.map((s) => `${s.name}:${mcp[s.name]}`).join(' ')} aria-label={says} title={says} className={cn('relative shrink-0 rounded-full', names.length > 0 && 'bg-selected text-primary')}>
+        <Plug />
       </Button>
     </ChoiceMenu>
+  )
+}
+
+/** One app's tools, opened by pressing its row */
+function ReachApp({ a, reads, changes }: { a: ToolApp; reads: ToolApp['tools']; changes: ToolApp['tools'] }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="rounded-md border" data-open={open ? '' : undefined}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="focus-visible:ring-ring/50 flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm outline-none focus-visible:ring-2">
+        <AppDot app={a.name} />
+        <span className={cn('font-medium', a.admin && 'text-muted-foreground')}>{a.name}</span>
+        <span className="text-muted-foreground ml-auto text-xs">{a.admin ? t('appAdmin') : t('reachCounts', { reads: String(reads.length), changes: String(changes.length) })}</span>
+        <ChevronDown className={cn('text-muted-foreground size-3.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none', open && 'rotate-180')} />
+      </button>
+      <Grows when={open}>
+        {[[reads, 'reachReads'], [changes, 'reachChanges']].map(([some, head]) => (some as typeof reads).length > 0 && (
+          <div key={head as string} className="border-t px-2.5 py-1.5 text-xs" data-reach-kind={head === 'reachReads' ? 'read' : 'change'}>
+            <p className="text-muted-foreground mb-1 font-medium">{t(head as 'reachReads')}</p>
+            <ul className="grid gap-1">
+              {(some as typeof reads).map((x) => (
+                <li key={x.full} data-reach-tool={x.full}><code className="text-[11px]">{x.full}</code>{x.kind === 'lasting' && <span className="text-muted-foreground"> · {t('reachLasting')}</span>}<span className="text-muted-foreground block break-keep">{x.what}</span></li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </Grows>
+    </div>
+  )
+}
+
+/** Settings › Tools › Apps' tools: the apps on the server with tools, and theirs, by what they do (folded; read only). Nothing to set */
+export function ReachSection() {
+  const list = useToolApps()
+  useEffect(() => { void refreshApps() }, [])
+  return (
+    <Section id="reach" icon={<Blocks />} title={t('reach')} text={t('reachText')}>
+      {list.length ? (
+        <More id="reach-open" label={t('reachList', { n: String(list.length) })}>
+        <ul className="flex flex-col gap-2" data-reach="">
+          {list.map((a) => {
+            const reads = a.tools.filter((x) => x.kind === 'read'), changes = a.tools.filter((x) => x.kind !== 'read')
+            return (
+              <li key={a.name} data-reach-app={a.name} {...(a.admin && { 'data-admin': '' })}>
+                <ReachApp a={a} reads={reads} changes={changes} />
+              </li>
+            )
+          })}
+        </ul>
+        </More>
+      ) : <p className="text-muted-foreground text-xs" id="reach-none">{t('appsNone')}</p>}
+    </Section>
   )
 }
 

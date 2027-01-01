@@ -213,7 +213,7 @@ export function PictureEditor({ open, onClose, f, model: by }: { open: boolean; 
     // (a menu or a window over this one, shut and fading, still takes Esc from it: taken here then, as it is otherwise)
     if (k.key === 'Escape' && (over.current || escaped.current === k)) return
     if (k.key === 'Escape' && document.querySelector('[role=menu][data-state=closed], [role=dialog][data-state=closed]')) { if (writing || tool || chosen) letGo(k); else { commit(); onClose() } return }
-    if (isTyping(e.target) || e.defaultPrevented) return
+    if (isTyping(e.target) || e.defaultPrevented || k.isComposing) return
     const did = (f: () => void) => { e.preventDefault(); f() }
     if (isKey(k, { key: 'z', ctrl: true })) return did(() => undo(key))
     if (isKey(k, { key: 'z', ctrl: true, shift: true }) || isKey(k, { key: 'y', ctrl: true })) return did(() => redo(key))
@@ -223,7 +223,7 @@ export function PictureEditor({ open, onClose, f, model: by }: { open: boolean; 
     if (isKey(k, { key: 'm' })) return did(() => take('markup'))
     if (isKey(k, { key: 'n' })) return did(() => take('note'))
     if (isKey(k, { key: 'p' })) return did(() => take('prompt'))
-    if (isKey(k, { key: 'delete' })) return did(remove)
+    if (isKey(k, { key: 'delete' })) return did(() => { if (!k.repeat) remove() }) // (held down: one, not each after it)
     if (isKey(k, KEYS.writeNote.key) && !(e.target as Element).closest('button, [role=menu]')) { const n = d.notes.find((x) => x.id === chosen); if (n) did(() => setWriting({ note: n, fresh: false })); return }
     const n = tool === 'markup' ? KINDS.findIndex((_, i) => isKey(k, { key: String(i + 1) })) : -1
     if (n >= 0) did(() => setKind(KINDS[n]![0]))

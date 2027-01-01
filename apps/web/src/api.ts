@@ -3,11 +3,12 @@
 // once, with this browser's own secret (X-Askcat-Secret, random, kept in this browser for the account; corecat 1.8's hub lets an
 // app's own X-<app>- headers pass): the server keeps the key
 // wrapped with that secret, and can open it only while a request of this browser's is answered.
+import type { AskOtherProvider } from '@corecat/client'
 import type { Change } from './picture'
 import { openText, sealText, type Sealed } from '@corecat/client/vault'
 import { askVault } from '@corecat/ui/components/vault-dialog'
 import { hub } from './hub'
-import { t } from './i18n'
+import { currentLang, t } from './i18n'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -44,6 +45,9 @@ export async function api<T>(method: string, path: string, body?: Record<string,
   if (r.status >= 300) throw new ApiError(r.status, detail(r.body, r.status))
   return r.body as T
 }
+
+/** As the person disconnects this browser: the keys kept for it on the server forgotten there (never holding the disconnecting up: 3 s at most, and a failure is let go) */
+export const forgetKeysHere = (): Promise<void> => Promise.race([api('DELETE', '/keys/here').then(() => {}, () => {}), new Promise<void>((done) => setTimeout(done, 3000))])
 
 // ---------- providers ----------
 export type Kind = 'openai' | 'anthropic'
@@ -103,13 +107,17 @@ export type Model = { id: string; name: string; owned_by: string; image?: boolea
   no_tools?: boolean
   /** the account's own ChatGPT plan answers with it (chatgpt-plan/…) */
   plan?: boolean
+  /** it runs outside the server (a provider's API, the ChatGPT plan): what's asked leaves it; `provider` says whose */
+  external?: boolean; provider?: string
   /** it embeds (/v1/embeddings), never a chat's */
-  embedding?: boolean }
+  embedding?: boolean
+  /** one of the server's own Ollama's, too big for this server (as Server settings' model search says): never a chat's */
+  too_big?: boolean }
 export const models = () => api<{ data: Model[] }>('GET', '/v1/models').then((r) => r.data)
 export type Source = { name: string; up: boolean; models: { id: string; name: string }[] }
 /** Why the account's programs can't run: in Docker, no sandbox on the server, not allowed for the account; '': they can */
 export type RunWhy = '' | 'container' | 'server' | 'account'
-export const serverInfo = () => api<{ sources: Source[]; default: string | null; web?: boolean; mode?: Mode; most?: Mode; changes?: boolean; suits?: Suits; run?: boolean; run_why?: RunWhy }>('GET', '/server')
+export const serverInfo = () => api<{ sources: Source[]; default: string | null; web?: boolean; mode?: Mode; most?: Mode; light?: boolean; effort?: string; changes?: boolean; suits?: Suits; run?: boolean; run_why?: RunWhy; others?: AskOtherProvider[] }>('GET', '/server')
 /** Which model a kind of prompt goes to, the chat's own staying chosen (askcat_server/suits.py): what the person set, and what each is as it stands (null: none) */
 export type Suit = 'draw' | 'see' | 'hear' | 'ask'
 export type Suits = { set: Partial<Record<Suit, string>>; now: Record<Suit, string | null> }
@@ -142,13 +150,14 @@ export const setPlanPolicy = (to: PlanPolicy) => api('PATCH', '/admin', { chatgp
 export const adminView = () => api<AdminView>('GET', '/admin')
 /** Another app on the server: its colour (light, dark) and logo, as corecat tells them */
 export type OtherApp = { name: string; color: [string, string] | null; logo: string | null }
-/** An app whose tools a chat may turn on: how many it has (that only read), whether any changes things; `admin`: kept from this account by the admin */
-export type ToolApp = OtherApp & { tools: number; reads: number; changes: boolean; admin?: true }
+/** One of an app's tools, as Settings lists it (what askcat can reach) */
+export type AppTool = { name: string; full: string; what: string; kind: 'read' | 'change' | 'lasting' }
+/** An app with tools, every one there in every chat (task 47: no switch); `admin`: kept from this account by the admin */
+export type ToolApp = OtherApp & { tools: AppTool[]; admin?: true }
 export const toolApps = () => api<{ apps: ToolApp[] }>('GET', '/apps')
 export const setAccountApps = (uid: number, apps: string[] | null) => api('PUT', `/admin/accounts/${uid}/apps`, { apps })
 export const setMcpOn = (to: 'on' | 'off') => api('PATCH', '/admin', { mcp: to })
 export const setMcpPrograms = (to: 'on' | 'off') => api('PATCH', '/admin', { mcp_stdio: to })
-export const setMcpNet = (to: string[]) => api('PATCH', '/admin', { mcp_stdio_net: to })
 export const setRpm = (rpm: number) => api('PATCH', '/admin', { rpm })
 export const setDefaultFor = (model: string | null) => api('PATCH', '/admin', { default_model: model })
 export const setEmbedModel = (model: string | null) => api('PATCH', '/admin', { embed_model: model })
@@ -157,12 +166,15 @@ export const setAccess = (uid: number, off: boolean, rpm: number | null) => api(
 export type Where = 'ollama' | 'hf'
 /** A model found: `downloads`, as its source counts them (Ollama: pulls, ever; Hugging Face: in the last 30 days: not to be compared). A popular one
  *  has its place, and its size as it's pulled by its name */
-export type Found = { source: Where; rank?: number; size?: number; fit?: Variant['fit']; id: string; name: string; description: string; downloads: number | null; license: string | null; gated: boolean }
+export type Found = { source: Where; rank?: number; size?: number; fit?: Variant['fit']; best?: Best; id: string; name: string; description: string; downloads: number | null; license: string | null; gated: boolean }
 export type Variant = { pull: string; label: string; size: number; fit: '' | 'gpu' | 'ram' | 'no' }
+/** The best any of a model's variants does here; 'none': nothing to pull; '': unknown */
+export type Best = Variant['fit'] | 'none'
 const q = (o: Record<string, string>) => new URLSearchParams(o).toString()
 export const searchLibrary = (source: Where, text: string) => api<{ models: Found[] }>('GET', `/admin/library?${q({ source, q: text })}`).then((r) => r.models)
 export const popularModels = () => api<{ models: Found[] }>('GET', '/admin/library/popular').then((r) => r.models)
 export const variantsOf = (source: string, id: string) => api<{ variants: Variant[] }>('GET', `/admin/library/variants?${q({ source, id })}`).then((r) => r.variants)
+export const bestOf = (source: Where, ids: string[]) => api<{ best: Record<string, Best> }>('GET', `/admin/library/best?${q({ source, ids: ids.join(',') })}`).then((r) => r.best)
 export const pulls = () => api<{ pulls: Pull[] }>('GET', '/admin/pulls').then((r) => r.pulls)
 export const startPull = (model: string) => api<Pull>('POST', '/admin/pulls', { model })
 export const cancelPull = (id: string) => api('DELETE', `/admin/pulls/${id}`)
@@ -189,7 +201,7 @@ export const tryWeb = (q: string) => api<WebTried>('POST', '/admin/web/try', { q
 
 // ---------- asking: a run, its text told over the bus, asked for as well ----------
 export type Part = { type: 'text'; text: string } | { type: 'askcat_file'; node: string; /** it's a picture: numbered for the model, which may change it */ picture?: true }
-export type Msg = { role: 'user' | 'assistant' | 'system'; content: string | Part[]; /** the turn's own id: what a summary of the chat's older part covers is known by it (summary.py) */ id?: string; /** when it was sent (ms): the model is told the time */ at?: number; /** what was made for an answer, among its words (shows.ts) */ made?: { files: (string | { node: string; tool: string; args?: Record<string, unknown> })[]; figures: string[] } }
+export type Msg = { role: 'user' | 'assistant' | 'system'; content: string | Part[]; /** the turn's own id: what a summary of the chat's older part covers is known by it (summary.py) */ id?: string; /** when it was sent (ms): the model is told the time */ at?: number; /** (an answer's) the pages its words were taken from: a file made of it carries their links (makefile.py) */ sources?: { n: number; title: string; url: string }[]; /** what was made for an answer, among its words (shows.ts) */ made?: { files: (string | { node: string; tool: string; args?: Record<string, unknown> })[]; figures: string[] } }
 /** Reasoning asked for at a level (false: not asked for; true: kept by askcat before there were levels, the middle one) */
 export type Level = 'low' | 'medium' | 'high'
 /** How it ended, as the server says it: the model's limit reached (finish "length"); messages left out, being too long to be read (`unread`), a question cut short
@@ -220,10 +232,8 @@ export const setCode = (uid: number, to: { run?: boolean; gpu?: boolean }) => ap
 export type WebLook = { steps: WebStep[]; sources: { n: number; title: string; url: string }[]; unable?: boolean }
 /** How far the model may act by itself: asks before each thing; reads by itself, asks before a change; plans, and changes nothing; all by itself, but for what can't be undone (perm.py) */
 export type Mode = 'ask' | 'read' | 'plan' | 'all'
-/** An app of a chat's Apps menu: its reading tools only, or all its tools (none set: Read only on the server's own models, All on others') */
-export type AppLevel = 'read' | 'all'
 /** What it would do, asked about: `what`, exactly and whole. `lasting`: it can't be undone */
-export type AskCard = { id: string; tool: string; kind: 'read' | 'change' | 'lasting'; what: string; at: number; /** (an app's tool) which app, and what it reaches: its words, in the person's language */ also?: { app?: string; /** (an outside MCP server's tool) the server's name in askcat */ mcp?: string; touches?: string; /** files written without asking since a run was last allowed, which this one may run */ files?: { node: string; name: string }[]; more?: number; /** what it would install */ packages?: AskedPackages; /** the command would run with the GPU; with so many */ gpu?: boolean; gpus?: number } }
+export type AskCard = { id: string; tool: string; /** question: the model's ask_person (Send / Skip; answering runs nothing) */ kind: 'read' | 'change' | 'lasting' | 'question'; what: string; at: number; /** (corecat 1.12) a view drawn under the first line of `what`: rows to untick, choices, fields (askView.ts) */ view?: unknown; /** (an app's tool) which app, and what it reaches: its words, in the person's language */ also?: { app?: string; /** (an outside MCP server's tool) the server's name in askcat */ mcp?: string; touches?: string; /** files written without asking since a run was last allowed, which this one may run */ files?: { node: string; name: string }[]; more?: number; /** what it would install */ packages?: AskedPackages; /** the command would run with the GPU; with so many */ gpu?: boolean; gpus?: number; /** (make_file, an app's tool) done as one step, undone at once afterwards */ step?: boolean } }
 /** Packages asked about: new to the person, allowed before, and what comes with them (`with` missing: it couldn't be looked up). `like`: the well-known one this name is a letter off */
 export type AskedPackages = { new: { name: string; version?: string; like?: string }[]; known: { name: string; version?: string }[]; with?: string[] }
 export const listPackages = () => api<{ packages: { name: string; at: number }[] }>('GET', '/packages')
@@ -231,9 +241,12 @@ export const forgetPackages = (name?: string) => api<{ packages: { name: string;
 /** What the person was asked for an answer, and said (`late`: nothing, for a day) */
 /** Not done, and not asked: `scope`, the program's token lacks the scope it `needs` (an answer asked from outside askcat); `admin`, the
  *  server's admin keeps this account from that app's tools; `off`, the app is turned off on the server */
-export type Said = { tool: string; what: string; said: 'once' | 'chat' | 'no' | 'late' | 'scope' | 'admin' | 'off'; needs?: 'change' | 'lasting'; /** (admin, off) the app */ app?: string }
+export type Said = { tool: string; what: string; said: 'once' | 'chat' | 'go' | 'no' | 'late' | 'scope' | 'admin' | 'off'; /** allowed, and the tool failed: its error */ failed?: string; /** a question's (once: answered, no: skipped) */ kind?: 'question'; needs?: 'change' | 'lasting'; /** (admin, off) the app */ app?: string }
 /** What a new chat of the account starts with; a temporary chat's, changed while it's answered; an account's furthest, by the admin */
 export const setNewMode = (mode: Mode) => api('PUT', '/mode', { mode })
+/** (next-49) small changes done at once in the person's own window or page, undone in one step; off: asked as any change */
+export const setLight = (on: boolean) => api('PUT', '/light', { on })
+export const setEffort = (effort: 'low' | 'medium' | 'high') => api('PUT', '/effort', { effort })
 export const runMode = (run: string, mode: Mode, allowed: string[]) => api('POST', `/chat/${run}/mode`, { mode, allowed })
 export const setMost = (uid: number, most: Mode) => api('PUT', `/admin/accounts/${uid}/most`, { most })
 /** What's under way for an answer: a picture being drawn, or changed, and by which model */
@@ -243,10 +256,21 @@ export type Instead = { kind: 'see' | 'hear'; of: string }
 type Made = { files?: import('./files').Attached[]; figures?: string[]; doing?: Doing[]; /** a picture that couldn't be drawn for it, and why */ undrawn?: string }
 /** The summary an answer read in place of the chat's first `upto` exchanges (a long chat, a model of the server's) */
 export type Summary = { upto: number; text: string; made: number }
-type Ended = Made & { ask?: AskCard | null; said?: Said[]; plan?: boolean; web?: WebLook | null; work?: WorkLook | null; unread?: number; clipped?: boolean; kept?: boolean; /** how many of the first exchanges it read as a summary, and that summary */ summed?: number; summary?: Summary | null; /** no answer came of it, though it was asked for twice (words said on the way to it there may be) */ blank?: boolean; /** of a group: which of its servers answered */ by?: string }
-export type RunState = Ended & { waiting?: Ahead | null; /** the chat's older part being summarised, before it's answered */ summarising?: boolean; /** the server doesn't know of it (it has started again since): it won't come */ lost?: boolean; text: string; thought: string; thoughtMs: number | null; tookMs?: number; done: boolean; error: string | null; finish: string | null }
-type Told = Ended & { waiting?: Ahead | null; summarising?: boolean; run: string; at?: number; text?: string; tat?: number; thought?: string; done?: boolean; error?: { message: string } | null; finish?: string | null; length?: number; tlength?: number; thought_ms?: number | null; took_ms?: number | null }
-type Asked = Ended & { waiting?: Ahead | null; summarising?: boolean; took_ms?: number | null; at: number; text: string; tat: number; thought: string; thought_ms: number | null; done: boolean; error: { message: string } | null; finish: string | null; length: number; tlength: number }
+/** A file attached in the chat given in part: its first `shown` pages of `of`; `read`, the model can read the others */
+export type CutFile = { name: string; shown: number; of: number; read?: boolean; /** the rest given as askcat's notes, made as it read the whole file in parts (parts.py) */ notes?: boolean }
+/** A long file being read in parts (parts.py): which pages (or parts) of how many */
+export type Reading = { a: number; b: number; of: number; unit: 'page' | 'part' }
+/** A step an app's tool made (corecat 1.12.0): its changes undone at once, and done again */
+export type AppStep = { app: string; id: string; label: string; labels: { en?: string; ko?: string }; at: number }
+/** A step undone ('undo') or done again ('redo') for the person, through askcat (only one of their answers'): {state}; 409 'already-undone' / 'already-done' */
+export const stepStates = (chat: string, steps: AppStep[]) => api<{ states: Record<string, 'done' | 'undone' | 'busy' | 'gone'> }>('POST', '/steps/states', { chat, steps: steps.map((x) => ({ app: x.app, id: x.id })) })
+export const stepAgain = (step: AppStep, direction: 'undo' | 'redo', chat?: string) => api<{ done: number; skipped: { id: string; why: string }[]; state: 'done' | 'undone' }>('POST', `/steps/${encodeURIComponent(step.app)}/${encodeURIComponent(step.id)}/${direction}`, chat ? { chat } : {})
+/** (next-49) the small changes an answer made at once, without a card, and askcat's line of them; their Undo is the answer's steps */
+export type Applied = { count: number; steps: AppStep[]; text: string[]; line: string }
+type Ended = Made & { steps?: AppStep[]; applied?: Applied; /** each call of an app's tool, as AppCalls.tsx reads it (callsOf) */ calls?: unknown; /** it says something was done, and no change was made in it (task 55, 33) */ unverified?: boolean; ask?: AskCard | null; said?: Said[]; plan?: boolean; web?: WebLook | null; work?: WorkLook | null; unread?: number; clipped?: boolean; /** files given in part, being too long to be read at once (attach.py) */ cut_files?: CutFile[] | null; kept?: boolean; /** how many of the first exchanges it read as a summary, and that summary */ summed?: number; summary?: Summary | null; /** no answer came of it, though it was asked for twice (words said on the way to it there may be) */ blank?: boolean; /** of a group: which of its servers answered */ by?: string }
+export type RunState = Ended & { waiting?: Ahead | null; /** the chat's older part being summarised, before it's answered */ summarising?: boolean; /** a long file being read in parts, before it's answered */ reading?: Reading | null; /** the server doesn't know of it (it has started again since): it won't come */ lost?: boolean; text: string; thought: string; thoughtMs: number | null; tookMs?: number; done: boolean; error: string | null; finish: string | null }
+type Told = Ended & { waiting?: Ahead | null; summarising?: boolean; reading?: Reading | null; run: string; at?: number; text?: string; tat?: number; thought?: string; done?: boolean; error?: { message: string } | null; finish?: string | null; length?: number; tlength?: number; thought_ms?: number | null; took_ms?: number | null }
+type Asked = Ended & { waiting?: Ahead | null; summarising?: boolean; reading?: Reading | null; took_ms?: number | null; at: number; text: string; tat: number; thought: string; thought_ms: number | null; done: boolean; error: { message: string } | null; finish: string | null; length: number; tlength: number }
 
 /** The zone this browser's clock is in, as the zone database names it */
 const zoneNow = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return undefined } }
@@ -260,7 +284,7 @@ const ending = (asked: Promise<unknown>, path: string) => Promise.race([asked.th
 
 /** Ask: `on` gets the answer as it's written (the whole of it so far), till it's done. stop() ends it. */
 /** `keep`: where the finished answer goes in the account's chats: the server puts it there itself (kept even if this page has gone) */
-export function ask(model: string, messages: Msg[], on: (s: RunState) => void, keep?: { chat: string; turn: { id: string; at: number } }, think: Level | false = false, /** one asked already (before the page was reloaded): only followed */ again?: string, /** asked once this is over (the answer it interrupts, stopped) */ after?: Promise<void>, /** an answer cut off, to be carried on from here */ continues?: string, /** the web: whether it's looked at; what an answer carried on had of it */ web?: { mode: WebMode; kept?: WebLook }, /** of a temporary chat: the server keeps nothing of it */ temp = false, /** how far it may act by itself, and (a temporary chat's) the tools allowed in it, and whether it reads what's remembered of the person (looked at as it's sent) */ may: { mode?: Mode; allowed?: string[]; memory?: boolean; instead?: Instead; apps?: string[]; reads?: string[]; app_levels?: Record<string, AppLevel>; skills?: string[]; mcp?: Record<string, 'read' | 'all'> } = {}): { run: string; stop: Stop; done: Promise<void> } {
+export function ask(model: string, messages: Msg[], on: (s: RunState) => void, keep?: { chat: string; turn: { id: string; at: number } }, think: Level | false = false, /** one asked already (before the page was reloaded): only followed */ again?: string, /** asked once this is over (the answer it interrupts, stopped) */ after?: Promise<void>, /** an answer cut off, to be carried on from here */ continues?: string, /** the web: whether it's looked at; what an answer carried on had of it */ web?: { mode: WebMode; kept?: WebLook }, /** of a temporary chat: the server keeps nothing of it */ temp = false, /** how far it may act by itself, and (a temporary chat's) the tools allowed in it, and whether it reads what's remembered of the person (looked at as it's sent) */ may: { mode?: Mode; allowed?: string[]; memory?: boolean; instead?: Instead; skills?: string[]; mcp?: Record<string, 'read' | 'all'> } = {}): { run: string; stop: Stop; done: Promise<void> } {
   const run = again ?? `run-${crypto.randomUUID()}`
   const s: RunState = { text: '', thought: '', thoughtMs: null, done: false, error: null, finish: null }
   let length = -1, tlength = -1 // (the server's whole lengths, once said done)
@@ -291,18 +315,23 @@ export function ask(model: string, messages: Msg[], on: (s: RunState) => void, k
   const makes = (d: Made) => { if (!d.files) return; const to = { files: d.files, figures: d.figures ?? [], doing: d.doing ?? [], undrawn: d.undrawn ?? '' }; if (JSON.stringify(to) !== JSON.stringify({ files: s.files ?? [], figures: s.figures ?? [], doing: s.doing ?? [], undrawn: s.undrawn ?? '' })) { Object.assign(s, to); tell() } }
   // (as it goes, only the latest step says what came of it: the others', as they were told)
   const worked = (at: WorkLook | null | undefined) => { if (!at) return; const had = s.work?.steps; s.work = { ...at, steps: at.steps.map((x, i) => (x.out === undefined && had?.[i]?.out !== undefined ? { ...x, out: had[i]!.out } : x)) }; tell() }
+  const reads = (at: Reading | null | undefined) => { const to = at ?? null; if (JSON.stringify(to) !== JSON.stringify(s.reading ?? null)) { s.reading = to; tell() } }
   const asks = (card: AskCard | null | undefined) => { if ((s.ask?.id ?? null) !== (card?.id ?? null)) { s.ask = card ?? null; tell() } }
   const all = () => s.text.length >= length && s.thought.length >= tlength
+  // (the steps its apps' tools made, as they're made: each is done once it's made, so its Undo shows though the answer never ends)
+  const stepped = (at: AppStep[] | undefined) => { if (Array.isArray(at) && at.length && JSON.stringify(at) !== JSON.stringify(s.steps ?? [])) { s.steps = at; tell() } }
   const off = hub.on('server', (kind, data) => {
     const d = data as Told
     if (kind !== 'chat' || d?.run !== run || s.done) return
     if (__TEST__ && (window as unknown as { __deaf?: boolean }).__deaf) return // (the test: by asking alone)
     if (d.waiting !== undefined) wait(d.waiting)
     if (d.summarising !== undefined && !!d.summarising !== !!s.summarising) { s.summarising = d.summarising; tell() }
+    if (d.reading !== undefined) reads(d.reading)
     if (d.ask !== undefined) asks(d.ask)
     if (d.web && !d.done) look(d.web)
     makes(d)
     if (d.work && !d.done) worked(d.work)
+    if (!d.done) stepped(d.steps)
     if (typeof d.tat === 'number' && typeof d.thought === 'string') takeThought(d.tat, d.thought)
     if (typeof d.at === 'number' && typeof d.text === 'string') take(d.at, d.text)
     if (d.done) {
@@ -310,7 +339,7 @@ export function ask(model: string, messages: Msg[], on: (s: RunState) => void, k
       s.finish = d.finish ?? null
       s.thoughtMs = d.thought_ms ?? null
       if (d.took_ms) s.tookMs = d.took_ms
-      Object.assign(s, { unread: d.unread, clipped: d.clipped, kept: d.kept, web: d.web ?? s.web, work: d.work ?? s.work, said: d.said, plan: d.plan, blank: d.blank, by: d.by, summed: d.summed, summary: d.summary, summarising: false })
+      Object.assign(s, { unread: d.unread, clipped: d.clipped, cut_files: d.cut_files, kept: d.kept, web: d.web ?? s.web, work: d.work ?? s.work, said: d.said, steps: d.steps, plan: d.plan, blank: d.blank, by: d.by, summed: d.summed, summary: d.summary, summarising: false, reading: null })
       length = d.length ?? s.text.length
       tlength = d.tlength ?? s.thought.length
       if (all()) end()
@@ -324,11 +353,11 @@ export function ask(model: string, messages: Msg[], on: (s: RunState) => void, k
     try {
       const r = await api<Asked>('GET', `/chat/${run}?after=${s.text.length}&tafter=${s.thought.length}`)
       if (s.done) return // (stopped while it was asked)
-      if (!r.done) { wait(r.waiting ?? null); asks(r.ask); look(r.web); worked(r.work); if (!!r.summarising !== !!s.summarising) { s.summarising = r.summarising; tell() } }
+      if (!r.done) { wait(r.waiting ?? null); asks(r.ask); look(r.web); worked(r.work); stepped(r.steps); if (!!r.summarising !== !!s.summarising) { s.summarising = r.summarising; tell() }; reads(r.reading) }
       makes(r)
       takeThought(r.tat, r.thought)
       take(r.at, r.text)
-      if (r.done) { s.error = r.error?.message ?? null; s.finish = r.finish; s.thoughtMs = r.thought_ms; if (r.took_ms) s.tookMs = r.took_ms; Object.assign(s, { unread: r.unread, clipped: r.clipped, kept: r.kept, web: r.web ?? s.web, work: r.work ?? s.work, said: r.said, plan: r.plan, blank: r.blank, by: r.by, summed: r.summed, summary: r.summary, summarising: false }); end(); return }
+      if (r.done) { s.error = r.error?.message ?? null; s.finish = r.finish; s.thoughtMs = r.thought_ms; if (r.took_ms) s.tookMs = r.took_ms; Object.assign(s, { unread: r.unread, clipped: r.clipped, cut_files: r.cut_files, kept: r.kept, web: r.web ?? s.web, work: r.work ?? s.work, said: r.said, steps: r.steps, calls: r.calls, unverified: r.unverified, plan: r.plan, blank: r.blank, by: r.by, summed: r.summed, summary: r.summary, summarising: false, reading: null }); end(); return }
     } catch (e) {
       if (s.done) return
       if (e instanceof ApiError && e.status === 404) { s.lost = true; end(); return }
@@ -340,7 +369,7 @@ export function ask(model: string, messages: Msg[], on: (s: RunState) => void, k
   else {
     sent = (after ?? Promise.resolve()).then(() => {
       if (s.done) throw new Error('not asked') // (stopped before it was: the server never hears of it)
-      return api('POST', '/chat', { run, model, messages, tz: zoneNow(), ...(keep && { keep }), ...(think && { think }), ...(continues && { continues }), ...(web && { web: web.mode, ...(web.kept && { web_kept: web.kept }) }), ...(temp && { temp }), ...may })
+      return api('POST', '/chat', { run, model, messages, tz: zoneNow(), lang: currentLang(), ...(keep && { keep }), ...(think && { think }), ...(continues && { continues }), ...(web && { web: web.mode, ...(web.kept && { web_kept: web.kept }) }), ...(temp && { temp }), ...may })
     })
     sent.then(() => { if (!s.done) timer = setTimeout(() => void poll(), POLL_NO_BUS) }, (e: Error) => { if (!s.done) { s.error = e.message; end() } })
   }
@@ -398,8 +427,9 @@ export const startExport = (memories: boolean) => api<ExportJob>('POST', '/expor
 export const exportNow = () => api<{ job: ExportJob | null }>('GET', '/export')
 export const stopExport = () => api<{ stopped: boolean }>('DELETE', '/export')
 /** One chat to read: Markdown, or a zip of it with its files (its pictures shown in it), named after its title */
-export async function chatExport(id: string, title: string): Promise<{ blob: Blob; name: string }> {
-  const r = await hub.download(`/api/askcat/export/chat/${encodeURIComponent(id)}`)
+/** One chat (or a group's chats, a zip of them) to read, in the page's language (who said what, and when) */
+export async function chatExport(id: string, title: string, group = false): Promise<{ blob: Blob; name: string }> {
+  const r = await hub.download(`/api/askcat/export/${group ? 'group' : 'chat'}/${encodeURIComponent(id)}?lang=${currentLang()}`)
   if (r.status >= 300 || !(r.body instanceof Blob)) throw new ApiError(r.status, detail(r.body, r.status))
   const zip = r.body.type.includes('zip') || (await r.body.slice(0, 2).text()) === 'PK'
   const stem = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/^[\s.]+|[\s.]+$/g, '').slice(0, 80).trim() || 'Chat'
@@ -411,7 +441,7 @@ export const dropFiles = (nodes: string[]) => quiet(api('POST', '/files/drop', {
 /** The files this page has where the server can't see them: not deleted while it says so */
 export const heldFiles = (page: string, nodes: string[]) => api('POST', '/files/held', { page, nodes })
 /** Where the chats use files, told to the storage; the ids in the chats that are old ones (a file merged into one that was there): the file's now; and those whose file is gone */
-export const settleFiles = () => api<{ old: Record<string, string>; gone: string[] }>('POST', '/files/settle')
+export const settleFiles = () => api<{ old: Record<string, string>; gone: string[]; trashed?: string[] }>('POST', '/files/settle')
 /** What might be said next after an answer of it, if the server comes to say. Gives what stops listening */
 export function nextOf(run: string, on: (items: string[]) => void): () => void {
   const stop = () => { off(); clearTimeout(timer) }, timer = setTimeout(() => stop(), 1_800_000)

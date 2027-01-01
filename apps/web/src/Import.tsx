@@ -19,9 +19,7 @@ export const serviceName = (s: string) => NAME[s] ?? s
 
 /** Settings opened at the import */
 export function toImportSettings() {
-  openSettings()
-  const until = performance.now() + 4000, look = () => { const at = document.getElementById('import-chats'); if (at) at.scrollIntoView({ block: 'center' }); else if (performance.now() < until) requestAnimationFrame(look) }
-  requestAnimationFrame(look)
+  openSettings('import')  // (its group, and it brought into sight there: Settings.tsx's aimOf)
 }
 
 /** An imported chat's mark, by its title in the list and over the chat */
@@ -58,7 +56,7 @@ export function ImportSection() {
   }
   const part = sending !== null ? sending : job && job.size ? job.read / job.size : 0
   return (
-    <Section id="import-chats" icon={<Import />} title={t('importTitle')} text={t('importText')}>
+    <Section id="import-chats" icon={<Import />} title={t('importTitle')} text={t('importText')} more={t('importMore')}>
       <input ref={picker} type="file" accept=".zip,.json,application/zip,application/json" hidden id="import-file" onChange={(e) => { fromHere(e.target.files?.[0]); e.target.value = '' }} />
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" id="import-here" disabled={going} onClick={() => picker.current?.click()}><FileInput />{t('importFromComputer')}</Button>
@@ -66,7 +64,7 @@ export function ImportSection() {
       </div>
       <AnimatePresence initial={false}>
         {going && (
-          <motion.div key="going" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} className="flex items-center gap-3" id="import-going">
+          <motion.div key="going" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="overflow-hidden flex items-center gap-3" id="import-going">
             <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(part * 100)} aria-label={t(sending !== null ? 'importSending' : 'importReading')} className="bg-muted h-1.5 flex-1 overflow-hidden rounded-full">
               <div className="bg-primary h-full rounded-full transition-[width] duration-300" style={{ width: `${Math.round(part * 100)}%` }} />
             </div>
@@ -75,7 +73,7 @@ export function ImportSection() {
           </motion.div>
         )}
         {!going && job && (
-          <motion.div key={`${job.state} ${job.at}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} id="import-result" data-state={job.state} className="text-xs break-keep">
+          <motion.div key={`${job.state} ${job.at}`} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} id="import-result" data-state={job.state} className="overflow-hidden text-xs break-keep">
             {job.state === 'failed' && job.error
               ? <p className="text-destructive" role="alert">{t('importFailed', { why: job.error })}</p>
               : job.state === 'known' ? null : <p>{t(job.state === 'stopped' ? 'importStopped' : 'importSummary', { name: job.service ? serviceName(job.service) : '', added: String(job.added), updated: String(job.updated), skipped: String(job.skipped), failed: String(job.failed) })}

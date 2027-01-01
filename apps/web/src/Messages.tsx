@@ -7,23 +7,25 @@ import { Button } from '@corecat/ui/components/button'
 import { Grows } from '@corecat/ui/components/grows'
 import { transitions } from '@corecat/ui/motion'
 import { cn } from 'cn'
-import { Brain, Check, ChevronRight, Copy, Info, Pencil, Quote } from 'lucide-react'
+import { Brain, Check, ChevronRight, Copy, Info, Pencil, Quote, Redo2, Undo2 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Popover } from 'radix-ui'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { toast } from 'sonner'
-import { isImageModel } from './api'
-import { branchFrom, chatsNow, editTurn, summaryOf, undoThis, useBusy, useTemp, type Turn } from './chats'
+import { ApiError, isImageModel, stepAgain, stepStates, type AppStep } from './api'
+import { branchFrom, chatsNow, editTurn, filesMoved, summaryOf, undoThis, useBusy, useTemp, type Turn } from './chats'
 import type { Summary } from './api'
 import { FileChip } from './FileChip'
 import { SaidList } from './Permits'
 import { mendFigure } from './chats'
 import { placed, wordsOf } from './shows'
-import { currentLang, t, useLang } from './i18n'
+import { unheaded } from './unheaded'
+import { currentLang, t, useLang, type TextKey } from './i18n'
 import { Markdown } from './Markdown'
 import { modelName, modelsNow, useModels } from './models'
 
 import { WebSteps } from './WebSteps'
+import { AppCalls } from './AppCalls'
 import { MemoryNote } from './Memory'
 import { WorkFiles, WorkSteps } from './Work'
 import { MathText } from './MathText'
@@ -73,6 +75,9 @@ function Drawing({ by, change }: { by?: string; change?: boolean }) {
 /** (a test build: how often each message is drawn, for the test to see a streamed answer draws only itself) */
 const drawn = (id: string) => { if (__TEST__) { const w = window as unknown as { __askcatDrawn?: Record<string, number> }; (w.__askcatDrawn ??= {})[id] = (w.__askcatDrawn[id] ?? 0) + 1 } }
 
+/** The server's words for an answer stopped as too long for the model, even cut short: in either language, or as before 1.0.0 */
+const TOO_LONG = /longer than the model can read at once|한 번에 읽기에는 너무 길어요/
+
 // ---------- near sight ----------
 const near = new WeakMap<Element, { watch: (el: Element, fn: () => void) => () => void }>()
 function nearOf(root: Element) {
@@ -115,7 +120,7 @@ export async function copyTurn(turn: Turn, markdown = false) {
   const box = document.querySelector<HTMLElement>(`[data-turn="${turn.id}"] .answer`), from = turn.web?.sources ?? []
   // (with the pages its numbers point to)
   const tail = from.length ? `\n\n${t('sources')}:\n${from.map((s) => (markdown ? `${s.n}. [${s.title.replace(/[\[\]\\]/g, '\\$&')}](${s.url.replace(/[()]/g, encodeURIComponent)})` : `${s.n}. ${s.title} — ${s.url}`)).join('\n')}` : ''
-  if (markdown || turn.role === 'user' || !box) await navigator.clipboard.writeText(turn.content + tail)
+  if (markdown || turn.role === 'user' || !box) await navigator.clipboard.writeText((turn.role === 'user' ? turn.asked ?? turn.content : unheaded(turn.content)) + tail)
   else {
     const read = readable(box), text = read.text + tail, html = read.html + (from.length ? `<p>${t('sources')}:</p><ol>${from.map((s) => { const a = document.createElement('a'); a.href = s.url; a.textContent = s.title; return `<li value="${s.n}">${a.outerHTML}</li>` }).join('')}</ol>` : '')
     try { await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]) } catch { await navigator.clipboard.writeText(text) }
@@ -182,14 +187,16 @@ function SummaryNote({ turn }: { turn: Turn }) {
 }
 
 // ---------- the rows ----------
-export const Answer = memo(function Answer({ turn, writing, fresh, late, onContinue, onAgain }: { /** asks one that was lost again */ onAgain?: (id: string) => void; turn: Turn; /** (the chat's last) carries on one cut off */ onContinue?: (id: string) => void; writing: boolean; fresh: boolean; /** far up a long chat: its plain words till it's near sight */ late: boolean }) {
+export const Answer = memo(function Answer({ turn, writing, fresh, late, onContinue, onAgain, asking = false, summedNote = true, cutNotes }: { /** a card waits for the person's word on it (no "loading the model" then) */ asking?: boolean; /** "read as a summary" said under this one (the chat's latest that read one) */ summedNote?: boolean; /** the files whose "given in part" is said under this one, a line each (none given: all of them) */ cutNotes?: string; /** asks one that was lost again */ onAgain?: (id: string) => void; turn: Turn; /** (the chat's last) carries on one cut off */ onContinue?: (id: string) => void; writing: boolean; fresh: boolean; /** far up a long chat: its plain words till it's near sight */ late: boolean }) {
   drawn(turn.id)
   useLang()
   const box = useRef<HTMLDivElement>(null), near = useNear(box, !late), [whole, setWhole] = useState(false), rich = near || whole
   // (gone to from afar: drawn whole at once)
   useEffect(() => { const on = (e: Event) => { if ((e as CustomEvent<{ turn: string }>).detail.turn === turn.id) setWhole(true) }; addEventListener('askcat:whole', on); return () => removeEventListener('askcat:whole', on) }, [turn.id])
   const [slow, setSlow] = useState(false), [copied, setCopied] = useState(false)
-  const among = useMemo(() => placed(turn.content), [turn.content]), failed = useCallback((id: string, why: string) => mendFigure(turn.id, id, why), [turn.id])
+  // (an answer kept before the server took the summary's lead-in out of answers: shown without it)
+  const content = useMemo(() => unheaded(turn.content), [turn.content])
+  const among = useMemo(() => placed(content), [content]), failed = useCallback((id: string, why: string) => mendFigure(turn.id, id, why), [turn.id])
   const shows = useMemo(() => (turn.files?.length || turn.figures?.length ? { files: turn.files ?? [], figures: turn.figures ?? [], model: turn.model, writing, onFailed: failed } : writing ? { files: [], figures: [], writing } : undefined), [turn.files, turn.figures, turn.model, writing, failed])
   const m = useModels(), picture = writing && isImageModel(m.models.find((x) => x.id === turn.model))
   useEffect(() => {
@@ -199,25 +206,32 @@ export const Answer = memo(function Answer({ turn, writing, fresh, late, onConti
   }, [writing, !!turn.content, !!turn.thought, !!turn.waiting, !!turn.web?.steps.length, !!turn.work])
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1500); return () => clearTimeout(timer) }, [copied])
   return (
-    <motion.div ref={box} initial={fresh ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={transitions.base} className="group/answer flex flex-col gap-1.5" data-answer="" data-turn={turn.id}>
+    <motion.div ref={box} initial={fresh ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={transitions.base} className="group/answer flex flex-col gap-1.5 outline-none" data-answer="" data-turn={turn.id}
+      // (a press in it gives it the focus: its keys (I) are heard there, and not on the page)
+      tabIndex={-1}>
       <Thought turn={turn} writing={writing} />
       {turn.web && <WebSteps web={turn.web} live={writing && !turn.content} />}
       {turn.work && <WorkSteps work={turn.work} live={writing} turn={turn.id} />}
+      {!!turn.calls && <AppCalls calls={turn.calls} />}
       {!writing && !!turn.said?.length && <SaidList said={turn.said} />}
       {turn.instead && <p className="text-muted-foreground text-[0.87em] break-keep" data-instead={turn.instead.kind}>{t(turn.instead.kind === 'hear' ? 'insteadHear' : 'insteadSee', { name: modelName(turn.model ?? ''), of: modelName(turn.instead.of) })}</p>}
       {turn.files?.filter((f) => !among.has(f.node)).map((f) => <FileChip key={f.node} f={f} big model={turn.model} />)}
       {writing && turn.summarising && !turn.content && <p className="text-muted-foreground animate-pulse" role="status" data-summarising="">{t('summarising')}</p>}
+      {writing && turn.reading && <p className="text-muted-foreground animate-pulse" role="status" data-reading={`${turn.reading.a}-${turn.reading.b}`}>{t(turn.reading.unit === 'part' ? 'readingParts' : 'readingPages', { a: String(turn.reading.a), b: String(turn.reading.b), of: String(turn.reading.of) })}</p>}
       {writing && turn.waiting && !turn.content && !turn.thought && <p className="text-muted-foreground" role="status" data-ahead={turn.waiting.people || 'mine'}>{turn.waiting.people ? t('aheadOfYou', { n: String(turn.waiting.people) }) : t('yoursFirst')}</p>}
       {picture && !turn.waiting && !turn.files?.length && <Drawing />}
       {turn.content
-        ? rich ? <Markdown text={turn.content} writing={writing} sources={turn.web?.sources} shows={shows} className="answer flex flex-col gap-3 leading-relaxed break-words select-text" /> : <div className="answer leading-relaxed break-words whitespace-pre-wrap" data-plain="">{wordsOf(turn.content)}</div>
-        : writing && !picture && !turn.waiting && !turn.summarising && (!turn.thought || !!turn.web?.steps.length) && !turn.web?.steps.some((x) => x.state === 'on') && !turn.work?.steps.some((x) => x.state === 'on') && !turn.files?.length && !turn.doing?.length && <p className="text-muted-foreground animate-pulse" data-waiting={slow ? 'loading' : 'thinking'}>{slow ? t('loadingModel') : t('thinking')}</p>}
+        ? rich ? <Markdown text={content} writing={writing} sources={turn.web?.sources} shows={shows} className="answer flex flex-col gap-3 leading-relaxed break-words select-text" /> : <div className="answer leading-relaxed break-words whitespace-pre-wrap" data-plain="">{wordsOf(content)}</div>
+        : writing && !asking && !picture && !turn.waiting && !turn.summarising && !turn.reading && (!turn.thought || !!turn.web?.steps.length) && !turn.web?.steps.some((x) => x.state === 'on') && !turn.work?.steps.some((x) => x.state === 'on') && !turn.files?.length && !turn.doing?.length && <p className="text-muted-foreground animate-pulse" data-waiting={slow ? 'loading' : 'thinking'}>{slow ? t('loadingModel') : t('thinking')}</p>}
       {writing && turn.doing?.map((d) => <Drawing key={d.what} by={d.by} change={d.what === 'change'} />)}
       {!!turn.missing?.length && <p className="text-muted-foreground text-[0.87em] break-keep" data-missing="">{t('importMissing', { names: turn.missing.join(', ') })}</p>}
       {turn.undrawn && <p className="text-destructive text-[0.9em] break-keep" role="alert" data-undrawn="">{turn.undrawn.startsWith('the server\'s GPU has no room') ? t('noRoomPicture') : t('undrawn', { why: turn.undrawn })}</p>}
       {!writing && turn.work && <WorkFiles work={turn.work} among={turn.files} />}
+      {/* (also while it's still being written: a step is done once it's made, and a turn that never ends (a card left waiting) keeps its Undo) */}
+      {turn.applied && <p className="text-muted-foreground text-[0.87em] break-keep" data-applied={turn.applied.count} title={turn.applied.text.join('\n')}>{turn.applied.line}</p>}
+      {!!turn.steps?.length && <Steps steps={turn.steps} />}
       {turn.error && planErrorOf(turn.error) && <PlanErrorCard error={turn.error} />}
-      {turn.error && !planErrorOf(turn.error) && <p className="text-destructive text-[0.9em]" role="alert" data-error="">{/^\d+ answers of this account are waiting/.test(turn.error) ? t('tooManyWaiting') : turn.error.startsWith('the server\'s GPU has no room') ? t('noRoom') : t('failed', { why: turn.error })}</p>}
+      {turn.error && !planErrorOf(turn.error) && <p className="text-destructive text-[0.9em]" role="alert" data-error="">{/^\d+ answers of this account are waiting/.test(turn.error) ? t('tooManyWaiting') : turn.error.startsWith('the server\'s GPU has no room') ? t('noRoom') : TOO_LONG.test(turn.error) ? t('tooLong') : t('failed', { why: turn.error })}</p>}
       {turn.stopped && !writing && <p className="text-muted-foreground text-[0.9em]" data-stopped={turn.interrupted ? 'interrupted' : ''}>{t(turn.interrupted ? 'interrupted' : 'stopped')}</p>}
       {!writing && turn.blank && (
         <div className="text-muted-foreground flex flex-col gap-1.5 text-[0.9em]" data-blank="">
@@ -240,9 +254,12 @@ export const Answer = memo(function Answer({ turn, writing, fresh, late, onConti
           {onContinue && <Button size="xs" variant="outline" data-continue="" onClick={() => onContinue(turn.id)}>{t(turn.content ? 'carryOn' : 'askAgain')}</Button>}
         </p>
       )}
-      {!writing && !!turn.summed && <SummaryNote turn={turn} />}
+      {!writing && !!turn.summed && summedNote && <SummaryNote turn={turn} />}
       {!writing && ((!!turn.unread && !turn.summed) || turn.clipped) && <p className="text-muted-foreground text-xs" data-unread="">{t(turn.unread && !turn.summed ? 'unreadStart' : 'clippedAsk')}</p>}
+      {!writing && turn.cut_files?.filter((f) => cutNotes === undefined || cutNotes.split('\n').includes(f.name)).map((f) => <p key={f.name} className="text-muted-foreground text-xs" data-cut-file="">{t(f.notes ? 'cutFileNotes' : f.read ? 'cutFile' : 'cutFileNoRead', { name: f.name, shown: String(f.shown), of: String(f.of) })}</p>)}
       {turn.repeating && <p className="text-muted-foreground text-[0.9em]" data-repeating="">{t('repeating')}</p>}
+      {/* (it said it did something, and nothing was done: the server's end-of-answer check) */}
+      {!writing && turn.unverified === true && <p className="text-muted-foreground text-[0.87em] break-keep" data-unverified="">{t('unverified')}</p>}
       {!writing && <MemoryNote turn={turn.id} />}
       {!writing && (turn.content || turn.files?.length) && (
         <div className="flex items-center gap-1 opacity-60 transition-opacity group-hover/answer:opacity-100 focus-within:opacity-100">
@@ -262,10 +279,10 @@ export const openEdit = (id: string) => dispatchEvent(new CustomEvent('askcat:ed
 export const Mine = memo(function Mine({ chatId, turn, fresh, model }: { chatId: string; turn: Turn; fresh: boolean; model: string }) {
   drawn(turn.id)
   useLang()
-  const [editing, setEditing] = useState(false), [text, setText] = useState(turn.content), field = useRef<HTMLTextAreaElement>(null)
+  const [editing, setEditing] = useState(false), [text, setText] = useState(turn.asked ?? turn.content), field = useRef<HTMLTextAreaElement>(null)
   // (an answer being written: no editing. Told only while it's edited, so an answer's end doesn't draw every question again)
   const busy = useBusy(chatId, editing), temp = useTemp(chatId)
-  const edit = () => { if (chatsNow().busy[chatId]) return; setText(turn.content); setEditing(true) }
+  const edit = () => { if (chatsNow().busy[chatId]) return; setText(turn.asked ?? turn.content); setEditing(true) }
   useEffect(() => {
     const on = (e: Event) => { if ((e as CustomEvent<string>).detail === turn.id) edit() }
     addEventListener('askcat:edit', on)
@@ -295,7 +312,7 @@ export const Mine = memo(function Mine({ chatId, turn, fresh, model }: { chatId:
               {editing
                 ? <textarea ref={field} rows={1} value={text} aria-label={t('editMessage')} onChange={(e) => setText(e.target.value)} className="block max-h-[50vh] w-full resize-none bg-transparent outline-none"
                     onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setEditing(false) } if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); inPlace() } }} />
-                : <div data-words="" className="break-words whitespace-pre-wrap select-text">{turn.content}</div>}
+                : <div data-words="" className="break-words whitespace-pre-wrap select-text">{turn.asked ?? turn.content}</div>}
             </motion.div>
           </motion.div>
         </div>
@@ -312,6 +329,54 @@ export const Mine = memo(function Mine({ chatId, turn, fresh, model }: { chatId:
 })
 
 /** Words of the chat a question is to be about: over the message box, taken off with × */
+/** What the apps' tools did as steps (corecat 1.12.0), each undone at once and done again: as the server says, once (two tabs, AskBox's Undo
+ *  or the model's own <app>_undo may have done it already: said so, and the button turns) */
+function Steps({ steps }: { steps: AppStep[] }) {
+  // (where each is now, from the server: the page keeps no copy, so after a reload, or an undo elsewhere, it starts as it is)
+  const [states, setStates] = useState<Record<string, 'done' | 'undone' | 'busy' | 'gone'> | null>(null), key = steps.map((x) => x.id).join(' ')
+  useEffect(() => {
+    const chat = chatsNow().open
+    if (!chat) return
+    let on = true
+    stepStates(chat, steps).then((r) => on && setStates(r.states), () => {})
+    return () => { on = false }
+  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+  return <div className="flex flex-col gap-1" data-steps={steps.length} data-steps-read={states ? '' : undefined}>{steps.map((x) => <StepRow key={`${x.id} ${states?.[x.id] ?? ''}`} step={x} was={states?.[x.id]} />)}</div>
+}
+
+const WHY: Record<string, TextKey> = { 'changed since': 'whyChanged', 'named or written anew since': 'whyRenamed', 'moved since': 'whyMoved', 'used elsewhere': 'whyUsed', 'not made by askcat': 'whyNotMade' }
+const whyLeft = (why: string) => t(WHY[why] ?? 'whyOther')
+
+function StepRow({ step, was }: { step: AppStep; was?: 'done' | 'undone' | 'busy' | 'gone' }) {
+  const [now, setNow] = useState<{ state: 'done' | 'undone'; busy?: boolean; said?: string; bad?: boolean }>({ state: was === 'undone' ? 'undone' : 'done', ...(was === 'gone' && { busy: true, said: t('appStepGone') }) })
+  useLang()
+  const lang = currentLang(), label = step.labels[lang] ?? step.label
+  const go = async () => {
+    const direction = now.state === 'done' ? 'undo' : 'redo'
+    setNow({ state: now.state, busy: true })
+    try {
+      const r = await stepAgain(step, direction, chatsNow().open ?? undefined)
+      // (why each was left, in words: askcat's own reasons (makefile.undo, made.still_made); another app's said in general)
+      const whys = [...new Set(r.skipped.map((x) => whyLeft(x.why)))].join(', ')
+      setNow({ state: r.state, said: !r.done && r.skipped.length ? t('appStepNoneDone', { why: whys }) : [t(r.state === 'undone' ? 'appStepUndone' : 'appStepRedone'), r.skipped.length ? t('appStepLeftWhy', { n: String(r.skipped.length), why: whys }) : ''].filter(Boolean).join(' · ') })
+      if (step.app === 'askcat') filesMoved()
+    } catch (e) {
+      const why = e instanceof ApiError ? e : null
+      if (why?.status === 409 && (why.message === 'already-undone' || why.message === 'already-done')) setNow({ state: why.message === 'already-undone' ? 'undone' : 'done', said: t(why.message === 'already-undone' ? 'appStepAlreadyUndone' : 'appStepAlreadyDone') })
+      else setNow({ state: now.state, bad: true, said: why?.status === 409 ? t('appStepBusy') : why?.status === 404 ? t('appStepGone') : t('appStepFailed', { why: (e as Error).message }) })
+    }
+  }
+  return (
+    <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.87em]" data-step={step.id} data-step-state={now.state}>
+      <Button size="xs" variant="outline" disabled={now.busy} data-step-do={now.state === 'done' ? 'undo' : 'redo'} onClick={() => void go()}>
+        {now.state === 'done' ? <Undo2 /> : <Redo2 />}{t(now.state === 'done' ? 'appStepUndo' : 'appStepRedo')}
+      </Button>
+      <span className="text-foreground min-w-0 truncate" data-step-label="">{label}</span>
+      {now.said && <span role="status" data-step-said="" className={cn(now.bad && 'text-destructive')}>{now.said}</span>}
+    </div>
+  )
+}
+
 export function QuoteChip({ text, onRemove }: { text: string; onRemove: () => void }) {
   return (
     <div className="bg-muted/60 flex items-start gap-2 rounded-lg px-2.5 py-2 text-[13px]" id="quote">

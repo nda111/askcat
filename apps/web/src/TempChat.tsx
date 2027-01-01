@@ -69,12 +69,16 @@ function MemorySwitch({ by }: { by?: string }) {
   )
 }
 
-/** The empty screen's: nothing of it is saved, how it's kept after all, and what's remembered of the person */
+/** The empty screen's: nothing of it is saved, and how it's kept after all (the caution line comes under it, then TempMemory) */
 export function TempLine() {
+  return <p id="temp-line">{t('tempLine')}</p>
+}
+
+/** The empty screen's, last: the switch for what's remembered of the person, and what it does now */
+export function TempMemory() {
   const m = useMemories(true), how = m && (!m.use ? 'tempMemoryNone' : m.temp ? 'tempMemoryOn' : 'tempMemoryOff')
   return (
-    <div id="temp-line" className="flex flex-col items-center">
-      <p>{t('tempLine')}</p>
+    <div id="temp-memory-row" className="flex flex-col items-center">
       <MemorySwitch by="temp-memory-how" />
       <div id="temp-memory-how" className="grid w-full *:[grid-area:1/1]">
         <AnimatePresence initial={false}>

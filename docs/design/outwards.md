@@ -75,6 +75,10 @@ text}], isError}`. The list is empty today; nothing serves `/tools/call` yet. Pr
   what came of them goes back in as messages, so it's tested on ratatui's TestBackend. `-c` opens the newest chat, `-r` a picker over
   `/chats` (with each chat's `first` line). `/chats/{id}` gives a chat's `apps`, `reads` and `skills`, sent with each question as the web
   sends them; `/skills/names` lists the skills' names and descriptions to an agent's token (for `/skills`).
+  **Task 51 (after 1.0.0-dev.38):** the chat in the terminal went, full screen and plain (`src/tui/`, `src/chat.rs`; ratatui,
+  crossterm, pulldown-cmark, syntect, unicode-width and sha2 with it). `askcat` is now a launcher: login, models, and OpenCode
+  (`askcat` = `askcat code --with opencode`; `-c` OpenCode's `--continue`, `-r ID` its `--session`). The server's `/chats`,
+  `/chats/{id}` and `/skills/names` stay (askcat-mcp reads the first two; nothing else asks `/skills/names` now).
 - **`askcat code`**: OpenCode 2's setup (`providers.askcat` with `@opencode/ai/providers/openai-compatible`, `mcp.servers.askcat`)
   in `OPENCODE_CONFIG_CONTENT`, the token in `ASKCAT_TOKEN`, `--standalone`. Tried with OpenCode 2.6.7 (in a cache folder): its model
   list has askcat's models, and `opencode run` was answered by the server's model with askcat-mcp started.

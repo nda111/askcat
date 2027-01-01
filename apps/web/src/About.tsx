@@ -19,6 +19,7 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
     [t('privacy'), link('privacy.html', 'askcat.ghyeok.com/privacy')],
     [t('aboutIssues'), link(`https://${CODE}/issues`, `${CODE}/issues`)],
     [t('aboutOthers'), link('licenses.txt', t('aboutOthersText'))],
+    [t('aboutCaution'), <span key="caution" id="about-caution">{t('caution')}</span>],
   ] as (readonly [string, ReactNode])[]
   return (
     <Dialog open={open} onOpenChange={(now) => { if (!now) onClose() }}>

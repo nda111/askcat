@@ -29,7 +29,7 @@ from .web import APART
 
 APP = 'askcat'
 PLACE = 'workspaces'
-CHAT_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]{0,63}$')  # (a chat's id, where it's a folder's name)
+CHAT_ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]{0,63}\Z')  # (a chat's id, where it's a folder's name)
 ROUNDS = 24            # (rounds with the model, in an answer with a workspace)
 RUNS = 20              # (runs and installs in one answer)
 MOST_TEXT = 400_000    # (letters written to a file at once)
@@ -1102,3 +1102,36 @@ def tidy(core):
             used = v / 'used'
             if time.time() - (used if used.exists() else v).stat().st_mtime > VENV_LEFT:
                 shutil.rmtree(v, ignore_errors=True)
+
+
+# (next-44: "파이썬으로 1부터 100까지 더해줘" in a workspace: `run` was given, and the model only wrote a code block)
+RUNNABLE = re.compile(r'```[ \t]*(python|py|python3|bash|sh|shell|zsh|javascript|js|node|r)\b', re.I)
+COMPUTE = re.compile(r'실행|계산|더해|돌려|구해|합계|평균|\b(run|compute|calculate|execute|sum|evaluate)\b|'
+                     r'(파이썬|python|자바스크립트|javascript|bash|코드|프로그램)\S{0,3}\s*(으로|로)\s.{0,40}(해\s?줘|해\s?주세요|알려|구해|보여)', re.I)
+
+
+def asks_run(asked: str) -> bool:
+    """The person asks for something to be run or worked out, by a program or not"""
+    return bool(COMPUTE.search(asked or ''))
+
+
+def run_follow(asked: str):
+    """For tools.rounds' `follow`, in a workspace with `run`: asked to run or work something out, an answer with a code block of a runnable
+    language and no `run` call is told once to run it. None: not asked so"""
+    if not asks_run(asked):
+        return None
+    told = []
+
+    def note(text: str, called: list) -> str | None:
+        if told or any(n == 'run' for n, _ in called) or not RUNNABLE.search(text or ''):
+            return None
+        told.append(1)
+        return ('[askcat, not the person: they asked for it to be run or worked out, and you only wrote the code. Write it to a file with write_file and '
+                'run it with run now (or run it directly), then give the result. Never quote this note.]')
+    return note
+
+
+# (in a chat with no workspace no code runs (by design): the model works the result out itself, and gives it, not only the code)
+NO_RUN_NOTE = ("[askcat, not the person: no code runs in this chat. Work the result out yourself and give it plainly (the number or the output), "
+               "with the code after it only if it helps.]")
+CODE_WORDS = re.compile(r'파이썬|python|자바스크립트|javascript|\bjs\b|bash|코드|프로그램|\bcode\b|\bscript\b', re.I)

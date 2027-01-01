@@ -21,8 +21,9 @@ import { asMenuShuts, KEYS } from './commands'
 import { currentLang, t, useLang } from './i18n'
 import { clearMemory, dropFromChats, dropMemory, loadMemory, putBack, setMemory, undoMemory, useMemories, writeMemory, type Memory } from './memory'
 import { goToTurn } from './Milestones'
-import { focusLost, toBox } from './menuFocus'
-import { Section } from './Settings'
+import { focusLost, mineAfterAll, toBox } from './menuFocus'
+import { Section, Waiting } from './Settings'
+import { cn } from 'cn'
 import { closeMemory, closeSettings, openMemory, openSettings } from './ui'
 
 export const memoryFailed = (e: unknown) => why(e)
@@ -33,15 +34,15 @@ const plain = (x: string) => x.normalize('NFC').toLowerCase()
 // ---------- Settings ----------
 export function MemorySection() {
   const m = useMemories(true, why)
-  if (!m) return null
+  if (!m) return <Waiting id="memory-settings" title={t('memory')} />
   const set = (to: { use?: boolean; auto?: boolean }) => void setMemory(to).catch(why)
   return (
-    <Section id="memory-settings" icon={<BookMarked />} title={t('memory')} text={t('memoryText')}>
+    <Section id="memory-settings" icon={<BookMarked />} title={t('memory')} text={t('memoryText')} more={`${t('memoryUseHint')} ${t('memoryAutoHint')}`}>
       <div className="flex flex-col gap-2.5">
         <label className="flex items-start gap-2 text-sm"><Checkbox id="memory-use" className="mt-0.5" checked={m.use} onCheckedChange={(on) => set({ use: on === true })} />
-          <span>{t('memoryUse')}<span className="text-muted-foreground block text-xs break-keep">{t('memoryUseHint')}</span></span></label>
+          <span>{t('memoryUse')}</span></label>
         <label className="flex items-start gap-2 text-sm"><Checkbox id="memory-auto" className="mt-0.5" checked={m.use && m.auto} disabled={!m.use} onCheckedChange={(on) => set({ auto: on === true })} />
-          <span className={m.use ? undefined : 'opacity-50'}>{t('memoryAuto')}<span className="text-muted-foreground block text-xs break-keep">{t('memoryAutoHint')}</span></span></label>
+          <span className={cn('transition-opacity duration-200', !m.use && 'opacity-50')}>{t('memoryAuto')}</span></label>
       </div>
       <Button variant="outline" className="self-start" id="memory-open" onClick={openMemory}><BookMarked />{t('memoryOpen')}<span className="text-muted-foreground tabular-nums">{m.items.length}</span></Button>
     </Section>
@@ -81,12 +82,14 @@ export function MemoryDialog({ open, onClose }: { open: boolean; onClose: () => 
     if (await confirm({ title: t('memoryDeleteAllTitle', { n: String(all.length) }), text: t('memoryDeleteAllText'), ok: t('delete'), danger: true })) await clearMemory().then(() => toast(t('memoryAllGone')), why)
   }
   const keys = (e: KeyboardEvent) => {
-    if (isTyping(e.target)) return
+    // (Escape that Radix didn't give this dialog, though it has the focus: as its own onEscapeKeyDown would)
+    if (e.key === 'Escape' && !e.nativeEvent.isComposing && e.keyCode !== 229 && mineAfterAll(e.nativeEvent)) { e.preventDefault(); if (editing) edited(editing); else onClose(); return }
+    if (isTyping(e.target) || e.nativeEvent.isComposing) return
     const id = (e.target as HTMLElement).closest<HTMLElement>('[data-memory]')?.dataset.memory, at = items.findIndex((x) => x.id === id), x = items[at], way = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
     if (!x) return
     if (way) { e.preventDefault(); rowOf(items[at + way]?.id)?.focus() }
     else if ((e.target as HTMLElement).matches('[data-row]') && isKey(e.nativeEvent, KEYS.rename.key)) { e.preventDefault(); setEditing(x.id) }
-    else if (isKey(e.nativeEvent, KEYS.purge.key)) { e.preventDefault(); remove(x) }
+    else if (isKey(e.nativeEvent, KEYS.purge.key)) { e.preventDefault(); if (!e.repeat) remove(x) } // (a key held down: one, not each after it)
   }
   return (
     <Dialog open={open} onOpenChange={(now) => { if (!now) onClose() }}>
@@ -98,7 +101,7 @@ export function MemoryDialog({ open, onClose }: { open: boolean; onClose: () => 
         {items.length === 0 && m
           ? <p className="text-muted-foreground py-6 text-center text-sm break-keep" id="memory-none">{t(all.length ? 'memoryNothing' : 'memoryNone')}</p>
           : (
-            <ScrollArea firm slim className="min-h-0 flex-1 rounded-lg border">
+            <ScrollArea slim className="min-h-0 flex-1 rounded-lg border">
               <ul ref={list} className="flex flex-col divide-y" id="memory-list">
                 <AnimatePresence initial={false}>
                   {items.map((x) => (
@@ -167,9 +170,7 @@ function Row({ m, editing, onEdit, onRemove }: { m: Memory; editing: boolean; on
 // ---------- under an answer ----------
 /** Settings, at the memory's part (there once it's been asked of the server) */
 export function toMemorySettings() {
-  openSettings()
-  const until = performance.now() + 4000, look = () => { const at = document.getElementById('memory-settings'); if (at) at.scrollIntoView({ block: 'center' }); else if (performance.now() < until) requestAnimationFrame(look) }
-  requestAnimationFrame(look)
+  openSettings('memory')  // (its group, and it brought into sight there: Settings.tsx's aimOf)
 }
 const HOW = { added: 'memoryAdded', changed: 'memoryChanged', gone: 'memoryForgotten' } as const
 /** "Memory updated": what this answer's chat says by id, with the words asked of the server as it's opened */

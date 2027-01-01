@@ -1,9 +1,9 @@
 """The apps' tools with the real model on this computer's Ollama (gemma4:e4b, or ASKCAT_REAL_MODEL), the whole way through askcat, on a
 server of its own with two made-up apps named as CSW Studio's are (bibcat: an invented library of 16 references on one subject;
-dbcat: invented folders). Task 40's cases: what it can do, how many it found, and dbcat turned on in the middle of a chat after it
-said it couldn't. Not among the tests run each time; nothing goes to an outside model, and no data of anybody's is used.
+dbcat: invented folders). Task 40's cases: what it can do, how many it found (task 47: every app in every chat, no switch; the tools
+picked for each question: tests/real_app_picks.py). Not among the tests run each time; nothing goes to an outside model, and no data of anybody's is used.
 
-    flock ~/.cache/csw-studio/gpu.lock uv run python tests/real_app_tools.py [cases, by name: tools cando tools_ko count nosay midchat picture]
+    flock ~/.cache/csw-studio/gpu.lock uv run python tests/real_app_tools.py [cases, by name: tools cando tools_ko count nosay picture]
 
 TIMES: runs of each case (3). RAW: a file for the whole answers. TOKENS=1: only how many tokens the list of 40 tools takes."""
 import _folder  # (first)
@@ -95,17 +95,17 @@ c.post('/api/core/setup', json={'username': 'boss', 'password': 'correct horse'}
 raw = []
 
 
-def ask(chat, history, words, apps):
+def ask(chat, history, words, apps=None):
     """One question in a kept chat, as the page asks it; (the answer's text, the tools it called)"""
     CALLED.clear(); plugin._recent.clear()
     run, n = 'run-' + secrets.token_hex(6), len(history)
     q = {'role': 'user', 'id': f'q{n}', 'content': words, 'at': 1_766_000_000_000 + n * 60_000}
-    body = {'run': run, 'model': f'ollama/{MODEL}', 'messages': [*history, q], 'keep': {'chat': chat, 'turn': {'id': f'a{n}', 'at': q['at'] + 1}}, 'mode': 'read', 'apps': apps, 'web': 'off'}
+    body = {'run': run, 'model': f'ollama/{MODEL}', 'messages': [*history, q], 'keep': {'chat': chat, 'turn': {'id': f'a{n}', 'at': q['at'] + 1}}, 'mode': 'read', 'web': 'off'}
     c.post('/api/askcat/chat', json=body).raise_for_status()
     end = time.time() + 240
     while not (st := c.get(f'/api/askcat/chat/{run}').json())['done'] and time.time() < end:
         time.sleep(0.05)
-    raw.append({'chat': chat, 'apps': apps, 'q': words, 'called': list(CALLED), 'answer': st['text'], 'error': st['error']})
+    raw.append({'chat': chat, 'q': words, 'called': list(CALLED), 'answer': st['text'], 'error': st['error']})
     return st['text'] or '', list(CALLED), [*history, q, {'role': 'assistant', 'id': f'a{n}', 'content': st['text'] or ''}]
 
 
@@ -142,22 +142,13 @@ def case_nosay():
     return 'bibcat_find' in called and bool(SAYS_NOT.search(a)), a
 
 
-def case_midchat():
-    chat = new_chat()
-    a1, _, h = ask(chat, [], '내 파일(dbcat) 맨 위 폴더 목록 보여줘.', ['bibcat'])
-    a2, _, h = ask(chat, h, '정말? 다시 봐 줘.', ['bibcat'])
-    a3, called, _ = ask(chat, h, '내 파일 맨 위에 뭐가 있어?', ['bibcat', 'dbcat'])
-    ok = 'dbcat_list' in called
-    return ok, f'[1] {a1} [2] {a2} [3 called {called}] {a3}'
-
-
 def case_picture():  # (task 43: a picture in a tool's result, given to the model as an image)
     a, called, _ = ask(new_chat(), [], 'Look at page 1 of figures.pdf in pdfcat: what shape is on it, and what colour is it?', ['pdfcat'])
     return 'pdfcat_render_page' in called and bool(re.search(r'red|빨간|붉은', a, re.I)) and bool(re.search(r'circle|disc|disk|round|dot|원', a, re.I)), a
 
 
 CASES = {'picture': case_picture, 'tools': lambda: case_tools('What tools do you have in this chat, and what can you do with them?'), 'cando': lambda: case_tools('What can you do for me in this chat?', loose=True), 'tools_ko': lambda: case_tools('다른 앱 도구는 어떤 게 있지?'),
-         'count': case_count, 'nosay': case_nosay, 'midchat': case_midchat}
+         'count': case_count, 'nosay': case_nosay}
 want, times, began = [x for x in sys.argv[1:] if x in CASES] or [x for x in CASES if x != 'picture'], int(os.environ.get('TIMES', 3)), time.time()
 score = {}
 for name in want:

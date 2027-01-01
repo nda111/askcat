@@ -39,3 +39,18 @@ export function retold(t: Turn, words: string): { content: string; made?: Msg['m
 export const mended = (text: string, id: string, code: string) => text.replace(BLOCK, (all, ticks: string, kind: string, its: string) => (its === id ? `${ticks}${kind} show:${its}\n${code}\n${ticks}` : all))
 /** The figures of these in an answer's words: their kind and code */
 export const figuresIn = (text: string, ids: string[] = []) => [...text.matchAll(BLOCK)].filter((m) => ids.includes(m[3]!)).map((m) => ({ kind: m[2] as Kind, id: m[3]!, code: m[4]! }))
+/** An answer's words with its file links mended (next-44): a well-formed `[name](askcat:<id>)` stays (drawn as the file's chip, or its name), a
+ *  stray `](askcat:…)` whose `[` is missing ("whiskers.csv](askcat:50e6…)", copied from an earlier answer's line) is taken out with its address. Not in code */
+export function mendLinks(text: string): string {
+  if (!text.includes('](askcat:')) return text
+  const line = (l: string) => {
+    let out = '', at = 0
+    for (const m of l.matchAll(/\]\(askcat:[A-Za-z0-9_-]{0,64}\)?/g)) {
+      const before = l.slice(0, m.index)
+      if (before.lastIndexOf('[') > before.lastIndexOf(']') && m[0].endsWith(')')) continue
+      out += l.slice(at, m.index); at = m.index + m[0].length
+    }
+    return out + l.slice(at)
+  }
+  return text.split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`)/).map((part, i) => (i % 2 ? part : part.split('\n').map(line).join('\n'))).join('')
+}

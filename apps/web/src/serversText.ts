@@ -2,7 +2,7 @@
 export const serversText = {
   en: {
     otherServers: 'Other servers of models',
-    otherServersText: 'Another computer’s Ollama, say, or an OpenAI-compatible server on your network. Only this server reaches them; everyone may use their models.',
+    otherServersText: 'Another computer’s Ollama, or an OpenAI-compatible server. Everyone may use their models.',
     serverName: 'Name',
     serverAddress: 'Address',
     serverKind: 'Kind',
@@ -15,8 +15,8 @@ export const serversText = {
     serverUp: 'Models: {n}',
     serverDown: 'Not answering',
     groupsTitle: 'Use servers together',
-    groupsText: 'Servers of the same kind with the same model, put in a group: each request goes to the one with the fewest under way, and one that doesn’t answer is left out for a while. A model isn’t split across computers.',
-    myGroupsText: 'Your own providers of the same kind and models, used as one: each request goes to the one with the fewest under way, and one that doesn’t answer is skipped for a while. Each may cost you.',
+    groupsText: 'Servers with the same model, used as one: each request goes to the least busy.',
+    myGroupsText: 'Keys of the same kind and model, used as one. Each may cost you.',
     groupName: 'Group name',
     groupMembers: 'Members',
     groupMake: 'Make the group',
@@ -44,6 +44,8 @@ export const serversText = {
     infoBy: 'Server',
     serverModelsOf: 'This server’s, on {name}',
     serverGroupOf: 'This server’s, {name}: servers together',
+    // (next-49: in the model menu, corecat's, where this server's are one list: a model of another server, or of a group, says whose)
+    modelOnServer: '{model} · on {name}', modelInGroup: '{model} · {name}: servers together',
     // (several GPUs)
     codeGpusNow: 'GPUs: {list}.',
     codeGpuOne: 'GPU {n}: {free} MB free of {total} MB',
@@ -54,7 +56,7 @@ export const serversText = {
   },
   ko: {
     otherServers: '다른 모델 서버',
-    otherServersText: '다른 컴퓨터의 Ollama나 네트워크 안의 OpenAI 호환 서버예요. 이 서버만 그 서버에 접속하고, 모든 계정이 그 모델을 쓸 수 있어요.',
+    otherServersText: '다른 컴퓨터의 Ollama나 OpenAI 호환 서버예요. 모두가 그 모델을 쓸 수 있어요.',
     serverName: '이름',
     serverAddress: '주소',
     serverKind: '종류',
@@ -67,8 +69,8 @@ export const serversText = {
     serverUp: '모델 {n}개',
     serverDown: '응답 없음',
     groupsTitle: '서버 함께 쓰기',
-    groupsText: '같은 모델이 있는 같은 종류의 서버를 그룹으로 묶어요. 요청은 처리 중인 요청이 가장 적은 서버로 가고, 응답하지 않는 서버는 잠시 빠져요. 모델 하나를 여러 컴퓨터에 나눠 돌리지는 않아요.',
-    myGroupsText: '같은 종류, 같은 모델의 내 제공자들을 하나처럼 써요. 요청은 처리 중인 요청이 가장 적은 곳으로 가고, 응답하지 않는 곳은 잠시 건너뛰어요. 각각 요금이 나올 수 있어요.',
+    groupsText: '같은 모델의 서버를 하나처럼 써요. 요청은 가장 한가한 곳으로 가요.',
+    myGroupsText: '같은 종류·같은 모델의 키를 하나처럼 써요. 각각 요금이 나올 수 있어요.',
     groupName: '그룹 이름',
     groupMembers: '구성원',
     groupMake: '그룹 만들기',
@@ -96,6 +98,7 @@ export const serversText = {
     infoBy: '서버',
     serverModelsOf: '이 서버의 모델, {name}',
     serverGroupOf: '이 서버의 모델, {name}: 서버 함께 쓰기',
+    modelOnServer: '{model} · {name}', modelInGroup: '{model} · {name}: 서버 함께 쓰기',
     codeGpusNow: 'GPU: {list}.',
     codeGpuOne: 'GPU {n}: {total}MB 중 {free}MB 여유',
     codeGpuMost: '프로그램 하나가 GPU를 최대 {n}개까지 한 번에 쓸 수 있어요(gpu_most).',

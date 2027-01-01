@@ -1,16 +1,20 @@
-// A chat's workspace on the page: the message box's switch for it, and what an answer did there: each step as it's taken, what a program says as it says it; folded to a line once the answer's done,
+// A chat's workspace on the page: the message box's button for it (On or Off), and what an answer did there: each step as it's taken, what a program says as it says it; folded to a line once the answer's done,
 // opened by a press; then the files it made, to open or download, its pictures large. What may be done there is the server's to say (workspace.py, perm.py).
 import { Button } from '@corecat/ui/components/button'
+import { ChoiceMenu, type Choice } from '@corecat/ui/components/choice-menu'
 import { transitions } from '@corecat/ui/motion'
 import { cn } from 'cn'
-import { ChevronRight, FileMinus, FilePen, FolderCode, List, MessageSquareText, NotebookPen, PackagePlus, ScanText, SquareTerminal, Undo2 } from 'lucide-react'
+import { Check, ChevronRight, FileMinus, FilePen, FolderCode, List, MessageSquareText, NotebookPen, PackagePlus, ScanText, SquareTerminal, Undo2 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
+import type { ScrollAreaHandle } from '@corecat/ui/components/scroll-area'
 import { memo, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { undoWork, type WorkLook, type WorkStep } from './api'
 import { chatWith } from './chats'
 import { FileChip } from './FileChip'
 import { t, type TextKey } from './i18n'
+import { Scroll } from './scrolls'
+import { useMenuFocus } from './menuFocus'
 import { runOff, useModels } from './models'
 
 const KIND: Record<string, { icon: typeof List; word: TextKey; ask: TextKey; tool: TextKey }> = {
@@ -23,19 +27,36 @@ const KIND: Record<string, { icon: typeof List; word: TextKey; ask: TextKey; too
 export const workAsk = (tool: string) => (KIND[tool] ? t(KIND[tool].ask) : undefined)
 export const workTool = (tool: string) => (KIND[tool] ? t(KIND[tool].tool) : undefined)
 
-/** Whether the chat has a workspace: on the button only its name; what's chosen (and why it can't be, or can't run code) said once it's pressed */
-export function WorkSwitch({ on, onChange, unable }: { on: boolean; onChange: (on: boolean) => void; /** why it can't have one */ unable?: string }) {
-  const lit = on && !unable, off = runOff(useModels())
-  return <Button size="icon-sm" variant="ghost" id="work" role="switch" aria-checked={lit} aria-label={t('workspace')} aria-disabled={!!unable} title={t('workspace')} onClick={() => { const to = !on; if (!unable) onChange(to); toast(unable ?? (off ? `${t(to ? 'workOn' : 'workOffNoRun')} ${off}` : t(to ? 'workOn' : 'workOff')), { id: 'work' }) }} className={cn('shrink-0 rounded-full', lit && 'bg-selected text-primary', unable && 'opacity-50')}><FolderCode /></Button>
+/** The two choices for a chat's workspace, as its own button's menu has them and the permissions' menu when there's no room for that button (`tucked`: a heading of its own there, and its values
+ *  'work on' / 'work off', a tick before the one chosen, as that menu's own tick is the mode's). `unable`: why it can't be had, both shown and not to be chosen; else, where code can't run, a short line says so
+ *  (`off`: the whole why, told as the pointer rests on On) */
+export function workChoices(on: boolean, unable: string | undefined, off: string, tucked = false): Choice<string>[] {
+  const line = unable ?? (off ? t('workNoRun') : undefined), now = on && !unable ? 'on' : 'off'
+  const group = tucked ? (line ? `${t('workspace')} · ${line}` : t('workspace')) : line
+  return (['on', 'off'] as const).map((x) => ({
+    value: tucked ? `work ${x}` : x, label: t(x === 'on' ? 'workOnWord' : 'workOffWord'), ...(group && { group }),
+    ...(tucked && { icon: x === now ? <Check className="size-4" /> : <span /> }),
+    ...(unable ? { disabled: true, hint: unable } : x === 'on' && off ? { hint: off } : {}),
+  }))
+}
+
+/** Whether the chat has a workspace: its button lit while it's on; pressed, On or Off to choose (and why it can't be had, or can't run code) */
+export function WorkPicker({ on, onChange, unable }: { on: boolean; onChange: (on: boolean) => void; /** why it can't have one */ unable?: string }) {
+  const back = useMenuFocus(), lit = on && !unable, off = runOff(useModels()), says = `${t('workspace')}: ${t(lit ? 'workOnWord' : 'workOffWord')}`
+  return (
+    <ChoiceMenu fit side="top" label={t('workspace')} value={lit ? 'on' : 'off'} onChange={(to) => { if (!unable && (to === 'on') !== on) onChange(to === 'on') }} options={workChoices(on, unable, off)}>
+      <Button {...back} size="icon-sm" variant="ghost" id="work" data-work-state={unable ? 'unable' : lit ? 'on' : 'off'} aria-label={says} title={t('workspace')} className={cn('shrink-0 rounded-full', lit && 'bg-selected text-primary', unable && 'opacity-50')}><FolderCode /></Button>
+    </ChoiceMenu>
+  )
 }
 
 const gpuWhy = (g: NonNullable<WorkStep['gpu_why']>) => (g.why === 'busy' ? t('wGpuBusy', { n: String(g.wait) }) : g.why === 'room' ? t('wGpuRoom', { free: String(g.free), floor: String(g.floor) }) : g.why === 'few' ? t('wGpuFew', { n: String(g.n), have: String(g.have) }) : t('wGpuUnread'))
 const whyOf = (s: WorkStep) => (s.state !== 'failed' ? '' : s.why === 'gpu' && s.gpu_why ? gpuWhy(s.gpu_why) : s.why === 'time' ? t('wTime') : s.why === 'memory' ? t('wMemory') : s.why === 'room' ? t('wRoom') : s.code !== undefined ? t('wCode', { n: String(s.code) }) : t('wFailed'))
 const Step = memo(function Step({ s, live, onUndo }: { s: WorkStep; live: boolean; onUndo?: () => Promise<void> }) {
-  const on = s.state === 'on', k = KIND[s.k], Icon = k?.icon ?? List, [open, setOpen] = useState(false), shown = !!s.out && (open || (on && live)), end = useRef<HTMLPreElement>(null), why = whyOf(s), [undoing, setUndoing] = useState(false)
+  const on = s.state === 'on', k = KIND[s.k], Icon = k?.icon ?? List, [open, setOpen] = useState(false), shown = !!s.out && (open || (on && live)), end = useRef<ScrollAreaHandle>(null), why = whyOf(s), [undoing, setUndoing] = useState(false)
   const long = s.what.includes('\n') || s.what.length > 60
   // (its latest words in sight as they come)
-  useEffect(() => { if (on && end.current) end.current.scrollTop = end.current.scrollHeight }, [on, s.out])
+  useEffect(() => { const el = end.current?.element; if (on && el) el.scrollTop = el.scrollHeight }, [on, s.out])
   const head = (
     <>
       <span className={cn('grid size-4 shrink-0 place-items-center', on && 'animate-pulse')}><Icon className="size-3.5" /></span>
@@ -57,7 +78,7 @@ const Step = memo(function Step({ s, live, onUndo }: { s: WorkStep; live: boolea
       <AnimatePresence initial={false}>
         {(shown || (open && long)) && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="overflow-hidden">
-            <pre ref={end} tabIndex={0} data-work-out="" className="bg-muted text-foreground mt-1.5 ml-6 max-h-56 overflow-auto rounded-md px-2.5 py-1.5 font-mono text-xs leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap select-text">{long && open ? `${s.what}${s.out ? '\n\n' : ''}` : ''}{s.out}</pre>
+            <Scroll ref={end} label={t('workOutput')} className="bg-muted mt-1.5 ml-6 max-h-56 rounded-md"><pre data-work-out="" className="text-foreground px-2.5 py-1.5 font-mono text-xs leading-relaxed [overflow-wrap:anywhere] whitespace-pre-wrap select-text">{long && open ? `${s.what}${s.out ? '\n\n' : ''}` : ''}{s.out}</pre></Scroll>
           </motion.div>
         )}
       </AnimatePresence>

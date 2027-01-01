@@ -1,34 +1,69 @@
 name: Release
 
-# askcat's release file: the server plugin's wheel (askcat-server, with askcat's build in it, for a server's own site). Run by hand: built
-# and tested only (publish left off). A vX.Y.Z tag pushed: on the tag's GitHub release, its notes the version's section of
-# CHANGELOG.md. hubcat bundles the plugin: after a release, its askcat-server pin is moved on. corecat comes from its release files (the
-# URLs in apps/web/package.json and pyproject.toml).
+# askcat's release files, at the version in the root package.json: the server plugin's wheel (askcat-server, with askcat's build in
+# it, for a server's own site), askcat-mcp's wheel, the CLI for Linux x86-64 (askcat-<version>-linux-x86_64) and SHA256SUMS.
+#
+# The files on a release are the local stage's, put on a draft by hand: the very files askcat's one full suite ran on, whose sha256
+# hubcat locks. CI never uploads, replaces or deletes them. It builds and tests its own copies and compares them with the release's by
+# what they hold (.github/scripts/release_files.py: a wheel's unpacked files, RECORD and timestamps allowed for; the CLI's bytes, or
+# else what it prints and is made of). A missing file, one more, or one that differs fails the job, and the draft stays a draft.
+# The server wheel is built again for that, with ASKCAT_BUILT set to the build time its kept page carries (About's date).
+#
+# - Run by hand, publish left off: built and tested only (the files as the run's artifact).
+# - Run by hand with publish: also the files on the release of package.json's version compared with this build's; the release is not
+#   changed (a draft stays a draft).
+# - A vX.Y.Z tag pushed: built, tested and compared with the tag's release; a draft that passes is published.
+#
+# Release day (after the full suite on the staged files, and the version's commit on main; S: the local stage's folder of the version):
+#   v=X.Y.Z; pv=X.Y.Z (the wheels' spelling: 1.0.0, or 1.0.0.dev44 for 1.0.0-dev.44)
+#   (cd "$S" && sha256sum "askcat_server-$pv-py3-none-any.whl" "askcat_mcp-$pv-py3-none-any.whl" "askcat-$v-linux-x86_64" > SHA256SUMS)
+#   python3 .github/scripts/release_files.py notes "$v" > "$S/notes.md"   (in the repository)
+#   gh release create "v$v" --draft --target "$(git rev-parse HEAD)" --title "askcat v$v" --notes-file "$S/notes.md" \
+#     "$S/askcat_server-$pv-py3-none-any.whl" "$S/askcat_mcp-$pv-py3-none-any.whl" "$S/askcat-$v-linux-x86_64" "$S/SHA256SUMS"
+#   gh workflow run release.yml -f publish=true      (optional: the check alone, on main, before the tag)
+#   git tag "v$v" && git push origin "v$v"            (the check again, on the tag; the draft is published if it passes)
+#
+# hubcat bundles the plugin: after a release, its askcat-server pin is moved on. corecat comes from its release files (the URLs in
+# apps/web/package.json and pyproject.toml).
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Publish (the file on the tag release)'
+        description: "Compare this build with the files on the release of package.json's version (a pushed tag also publishes its draft)"
         type: boolean
         default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    # (the same Ubuntu and Rust as the computer that builds the staged files, so that the CLI may come out the same bytes)
+    runs-on: ubuntu-24.04
     env:
-      PUBLISH: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.publish == true }}
+      RUST_TOOLCHAIN: '1.100.1'
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustc -V
       - name: Install
         run: |
           npm ci
@@ -44,23 +79,84 @@ jobs:
         run: npm run build -w @askcat/web
       - name: The plugin, in a CSW Studio server
         run: uv run --frozen python tests/test_plugin.py && uv run --frozen python tests/test_files.py
-      - name: The plugin's wheel
-        run: uv build --wheel apps/plugin -o dist
-      - name: The release's notes (CHANGELOG.md's section for this version)
+      - name: The CLI's tests
+        working-directory: apps/cli
+        run: cargo test --locked --target-dir "$RUNNER_TEMP/cli-test"
+      - name: The wheels
         run: |
-          v='${{ steps.version.outputs.version }}'
-          awk -v v="$v" '$0 ~ "^## "v"( |$)" {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
-          test -s notes.md
+          uv build --wheel apps/plugin -o dist
+          uv build --wheel apps/mcp -o dist
+      - name: The CLI (built as the staged one is)
+        working-directory: apps/cli
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=." \
+            cargo build --release --locked --target-dir "$RUNNER_TEMP/cli-target"
+          cp "$RUNNER_TEMP/cli-target/release/askcat" "../../dist/askcat-$VERSION-linux-x86_64"
+          ls -l ../../dist
+      - name: The release check's own tests (on this build's files)
+        run: python3 .github/scripts/test_release_files.py dist
+      - name: The release's notes (CHANGELOG.md's section for this version)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 .github/scripts/release_files.py notes "$VERSION" > notes.md
       - uses: actions/upload-artifact@v4
         with:
           name: askcat-${{ steps.version.outputs.version }}
+          if-no-files-found: error
           path: |
-            dist/*.whl
+            dist/*
             notes.md
-      - name: On the tag's release
-        if: env.PUBLISH == 'true' && startsWith(github.ref, 'refs/tags/v')
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish == true
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: askcat-${{ needs.build.outputs.version }}
+          path: built
+      # (the page carries its build time, __BUILT__, which About shows: when the release has its server wheel, the page and that wheel
+      # are built again here with ASKCAT_BUILT set to the time the kept wheel's page carries, so that the two may hold the same bytes)
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: The server wheel again, at the kept wheel's build time
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.build.outputs.version }}
         run: |
-          gh release upload "${GITHUB_REF_NAME}" dist/*.whl --clobber \
-            || gh release create "${GITHUB_REF_NAME}" dist/*.whl --title "askcat ${GITHUB_REF_NAME}" --notes-file notes.md
+          name=$(cd built/dist && ls askcat_server-*.whl)
+          if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$name"; then
+            mkdir kept-wheel
+            gh release download "$TAG" --pattern "$name" --dir kept-wheel
+            built=$(python3 .github/scripts/release_files.py built-time "kept-wheel/$name")
+            echo "$name on $TAG: built at $built"
+            npm ci
+            ASKCAT_BUILT="$built" npm run build -w @askcat/web
+            rm "built/dist/$name"
+            uv build --wheel apps/plugin -o built/dist
+            rm -r kept-wheel
+          else
+            echo "$TAG has no $name: compared as built"
+          fi
+      - name: The release's files, kept, compared with this build's
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.build.outputs.version }}
+          ON_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          publish=()
+          if [[ "$ON_TAG" == true ]]; then publish=(--publish); fi
+          python3 .github/scripts/release_files.py check "$TAG" built/dist "${publish[@]}"

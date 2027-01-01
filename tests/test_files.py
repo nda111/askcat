@@ -75,6 +75,10 @@ content = lambda uid, n: b''.join(store().read(dict(store().object_of(person(uid
 where = lambda n: '/'.join(p['name'] for p in store().path(store().node(n))[:-1][::-1])
 
 
+def backdate():  # (each trash as if it came when it says: the trash goes by when a change came)
+    db().run("update sync_ops set at = json_extract(body, '$.at') / 1000.0 where json_valid(body) and json_extract(body, '$.k') = 'trash' and json_extract(body, '$.at') > 0")
+
+
 def ops(client, *bodies):
     client.post('/api/askcat/sync/ops', json={'device': 'x', 'ops': [{'id': secrets.token_hex(8), 'body': b} for b in bodies]}).raise_for_status()
 
@@ -195,7 +199,8 @@ for n, name in ((own, 'own.txt'), (same, 'report.txt')):
     got, url = c.get(f'{base}/{n}').json(), c.post(f'{base}/{n}/url', json={})
     check(got['name'] == name and url.status_code == 200 and c.get(url.json()['path']).content == before[n] and c.get(f'{base}/{n}/content').content == before[n], f'by the id in the chat: what it is, its signed address, its bytes ({name})')
 got = c.post('/api/askcat/files/settle')
-check(got.status_code == 200 and got.json() == {'old': {same: mine_too, copied_in: photo}, 'gone': []}, f'the page is told which ids are old ones, and the file now ({got.status_code} {got.text[:200]})')
+check(got.status_code == 200 and {k: v for k, v in got.json().items() if k != 'trashed'} == {'old': {same: mine_too, copied_in: photo}, 'gone': []} and isinstance(got.json().get('trashed'), list), f'the page is told which ids are old ones, and the file now ({got.status_code} {got.text[:200]})')
+check(all(store().in_trash(store().node(x)) for x in got.json()['trashed']), '... and which of its files are in the trash (each one is)')
 part = attach.part_of(store(), askcat(B), same)
 check('the same report' in part['text'], 'sent again by its old id')
 
@@ -480,13 +485,13 @@ goes, stays = made_one(), theirs(B, 'kept for good.txt')
 store().pick(askcat(B), stays)
 chat(c, 'binned', [goes], title='Old')
 ops(c, {'k': 'turn', 'chat': 'binned', 'turn': {'id': 'bb', 'role': 'user', 'content': 'x', 'at': 9, 'files': [{'node': stays, 'name': 'x', 'type': 'text/plain', 'size': 1, 'own': True}]}}, {'k': 'trash', 'id': 'binned', 'at': int((time.time() - 31 * 86400) * 1000)})
-trash.empty(core())
+backdate(); trash.empty(core())
 check(not there(goes) and there(stays) and not store().in_trash(row(stays)), "past its time in the chats' trash: askcat's own file goes, the person's stays, though the chat calls it its own")
 # deleted once before (its op kept), and there again: it goes, as any other; its files only if it does
 back_, its = made_one(), 'again-there'
 run("insert into sync_ops (user_id, app, seq, op_id, device, at, body) values (?, 'askcat', ?, ?, 'askcat-server', 0, '{}')", B, core().sync_head(B, 'askcat') + 1, f'purge-{its}')
 chat(c, its, [back_]); ops(c, {'k': 'trash', 'id': its, 'at': int((time.time() - 31 * 86400) * 1000)})
-trash.empty(core())
+backdate(); trash.empty(core())
 check((its in trash.chats_of(db(), B)) == there(back_) == False, 'a chat deleted before and there again: deleted, and its file with it')
 # taken out of the trash at the very moment it's emptied
 import threading
@@ -503,7 +508,7 @@ def meanwhile(data, now_ms):
 
 
 trash.overdue = meanwhile
-trash.empty(core())
+backdate(); trash.empty(core())
 trash.overdue = real_overdue
 restoring[0].join(10)
 import json

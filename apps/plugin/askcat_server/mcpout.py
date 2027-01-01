@@ -1,6 +1,6 @@
 """Outside MCP servers in askcat (task 43, part 4): an account adds a server by its address (streamable HTTP only), or finds one in the official
 MCP Registry (registry.modelcontextprotocol.io, its REST API /v0.1/servers), sees its details and every tool with what each will be sent, and
-then turns its tools on in a chat's Apps menu, as an app's (off by default; "Read only" by the tools' MCP annotations unless set to "All").
+then turns its tools on in a chat's MCP servers menu (off by default; "Read only" by the tools' MCP annotations unless set to "All").
 
 - Per account. The admin may turn it off for the whole server (the setting `askcat_mcp` = 'off'): then nothing is listed, looked up or called.
 - A server's headers (its key) are kept as the account's provider keys are (keys.py): sealed in the browser with the vault for its other
@@ -33,8 +33,8 @@ from . import keys, mcpbox, net
 SETTING = 'askcat_mcp'                 # (the server's db setting: 'off' turns the feature off for every account)
 REGISTRY = 'https://registry.modelcontextprotocol.io'
 PROTOCOL = '2025-11-25'                # (the newest of the `initialize` handshake's: servers answer with the one they speak)
-NAME = re.compile(r'^[a-z][a-z0-9-]{0,23}$')
-HEADER = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]{0,63}$')
+NAME = re.compile(r'^[a-z][a-z0-9-]{0,23}\Z')
+HEADER = re.compile(r'^[A-Za-z0-9][A-Za-z0-9-]{0,63}\Z')
 NOT_HEADERS = {'host', 'content-length', 'content-type', 'accept', 'accept-encoding', 'connection', 'transfer-encoding', 'mcp-session-id', 'mcp-protocol-version', 'last-event-id', 'te', 'upgrade'}
 MOST_SERVERS = 20      # (an account's)
 MOST_TOOLS = 100       # (of a server, kept)
@@ -126,6 +126,16 @@ def sandbox_of():
 
 def stdio_on(db) -> bool:
     return on(db) and mcpbox.on(db)
+
+
+def may_run(db, uid) -> bool:
+    """Whether the account may run programs on this server (the admin's Running code switch, workspace.py): a program that's an MCP
+    server is one"""
+    from . import workspace
+    return uid is not None and workspace.of(db, uid)['run']
+
+
+NOT_RUN = "This account may not run programs on this server (its admin allows that for each account, in Server settings, Running code), so no MCP server that is a program can be used here."
 
 
 # ---------- the client ----------
@@ -353,10 +363,11 @@ def _seen(said: dict, tools: list) -> dict:
             'about': ' '.join(str(said.get('instructions') or '').split())[:1000], 'tools': listed}
 
 
-async def look(url: str, headers: dict, stdio=None, db=None) -> dict:
-    """What a server says of itself and its tools, as the person is shown it before adding: nothing kept (but a program's environment)"""
+async def look(url: str, headers: dict, stdio=None, db=None, uid=None) -> dict:
+    """What a server says of itself and its tools, as the person is shown it before adding: nothing kept (but a program's environment).
+    `uid`: whose (a program is looked at only for an account that may run programs)"""
     if stdio is not None:
-        return await look_stdio(db, mcpbox.check(stdio), mcpbox.check_env(headers))
+        return await look_stdio(db, mcpbox.check(stdio), mcpbox.check_env(headers), uid)
     url = check_url(url)
     headers = check_headers(headers)
 
@@ -370,16 +381,19 @@ async def look(url: str, headers: dict, stdio=None, db=None) -> dict:
     return {'url': url, 'host': urlsplit(url).hostname, **got, 'tools': [{**t, 'sends': sends(t)} for t in got['tools']]}
 
 
-async def look_stdio(db, spec: dict, env: dict) -> dict:
+async def look_stdio(db, spec: dict, env: dict, uid=None) -> dict:
     """A program's: installed in its environment, started in the sandbox, its tools listed, ended. What's shown before it's added: the
-    package, its version and the command it's run with; and whether it may reach the network"""
+    package, its version and the command it's run with; whether it may reach the network (never, in this release); what it installs
+    (each package, its version and hash: `resolved`)"""
     if not stdio_on(db):
         raise McpError('off', 'MCP servers that are programs are not turned on on this server (its admin can, in Server settings)')
+    if not may_run(db, uid):
+        raise McpError('off', NOT_RUN)
     box, limits = sandbox_of()
-    cmd, said, tools = await mcpbox.look(box, spec, env, limits, mcpbox.net_for(db, spec), LIST_SECONDS)
+    cmd, said, tools, listed = await mcpbox.look(box, spec, env, limits, False, LIST_SECONDS, uid, db)
     got = _seen(said, tools)
-    stdio = {**spec, 'command': cmd}
-    return {'url': display(stdio), 'host': 'sandbox', 'stdio': stdio, 'net': mcpbox.net_for(db, spec), **got, 'tools': [{**t, 'sends': sends(t)} for t in got['tools']]}
+    stdio = {**spec, 'command': cmd, 'digest': mcpbox.digest(listed)}
+    return {'url': display(stdio), 'host': 'sandbox', 'stdio': stdio, 'net': False, 'resolved': listed, **got, 'tools': [{**t, 'sends': sends(t)} for t in got['tools']]}
 
 
 def display(stdio: dict) -> str:
@@ -391,7 +405,7 @@ def _row_out(db, r, holder) -> dict:
     tools = json.loads(r['tools'])
     has = bool(holder) and r['sealed'] is not None and bool(db.one('select 1 x from askcat_mcp_keys where server_id = ? and holder = ?', r['id'], holder))
     stdio = json.loads(r['stdio']) if r['stdio'] else None
-    return {'id': r['id'], 'name': r['name'], 'url': r['url'], 'host': 'sandbox' if stdio else urlsplit(r['url']).hostname, **({'stdio': stdio, 'net': mcpbox.net_for(db, stdio)} if stdio else {}), 'title': r['title'], 'about': r['about'], 'version': r['version'], 'found': r['found'],
+    return {'id': r['id'], 'name': r['name'], 'url': r['url'], 'host': 'sandbox' if stdio else urlsplit(r['url']).hostname, **({'stdio': {k: v for k, v in stdio.items() if k != 'digest'}, 'net': False} if stdio else {}), 'title': r['title'], 'about': r['about'], 'version': r['version'], 'found': r['found'],
             'heads': json.loads(r['heads']), 'sealed': r['sealed'], 'key_here': has, 'needs_key': r['sealed'] is not None,
             'tools': [{**t, 'sends': sends(t)} for t in tools], 'reads': sum(t['kind'] == 'read' for t in tools), 'changes': any(t['kind'] != 'read' for t in tools),
             'looked_at': r['looked_at']}
@@ -461,7 +475,7 @@ async def add(db, uid: int, body: dict, secret, holder) -> int:
     if not headers:
         sealed = None
     found = body.get('found') if isinstance(body.get('found'), str) else ''
-    seen = await look(body.get('url'), headers, stdio, db)
+    seen = await look(body.get('url'), headers, stdio, db, uid)
     now = time.time()
     with db.all_or_nothing():
         sid = db.run('insert into askcat_mcp_servers (user_id, name, url, title, about, version, found, tools, heads, sealed, stdio, created_at, looked_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -477,9 +491,9 @@ async def look_again(db, uid: int, sid: int, secret, holder) -> dict:
     if headers is None:
         raise McpError('key', f'the key of {r["name"]} is not opened in this browser: open it from the vault first')
     stdio = json.loads(r['stdio']) if r['stdio'] else None
-    seen = await look(r['url'], headers, {k: stdio[k] for k in ('type', 'package', 'version')} if stdio else None, db)
-    db.run('update askcat_mcp_servers set title = ?, about = ?, version = ?, tools = ?, looked_at = ? where id = ?', seen['title'], seen['about'], seen['version'],
-           json.dumps([{k: v for k, v in t.items() if k != 'sends'} for t in seen['tools']]), time.time(), sid)
+    seen = await look(r['url'], headers, {k: stdio[k] for k in ('type', 'package', 'version')} if stdio else None, db, uid)
+    db.run('update askcat_mcp_servers set title = ?, about = ?, version = ?, tools = ?, looked_at = ?, stdio = ? where id = ?', seen['title'], seen['about'], seen['version'],
+           json.dumps([{k: v for k, v in t.items() if k != 'sends'} for t in seen['tools']]), time.time(), json.dumps(seen['stdio']) if stdio else None, sid)
     return seen
 
 
@@ -646,16 +660,19 @@ def chat_tools(db, user, wanted: dict, secret, holder, lang: str = 'en', procs: 
         if stdio and (not stdio_on(db) or procs is None):
             missing.append((r['name'], 'off'))
             continue
+        if stdio and not may_run(db, user['id']):
+            missing.append((r['name'], 'run'))
+            continue
         for t in json.loads(r['tools']):
             if wanted[r['name']] != 'all' and t['kind'] != 'read':
                 continue
             full = tool_name(r['name'], t['name'], taken)
             taken.add(full)
-            out.append(_as_tool(Tool, r, t, full, headers, (db, stdio, procs) if stdio else None))
+            out.append(_as_tool(Tool, r, t, full, headers, (db, stdio, procs, user['id']) if stdio else None, lang))
     return out, missing
 
 
-def _as_tool(Tool, r, t: dict, full: str, headers: dict, program=None):
+def _as_tool(Tool, r, t: dict, full: str, headers: dict, program=None, lang: str = 'en'):
     url, server, real = r['url'], r['name'], t['name']
     host = 'askcat\'s sandbox' if program else urlsplit(r['url']).hostname
 
@@ -663,10 +680,10 @@ def _as_tool(Tool, r, t: dict, full: str, headers: dict, program=None):
         try:
             async def go():
                 if program:  # (a program: its process for this answer, started at its first call)
-                    db, stdio, procs = program
+                    db, stdio, procs, uid = program
                     box, limits = sandbox_of()
                     spec = {k: stdio[k] for k in ('type', 'package', 'version')}
-                    p = await procs.of(server, lambda: mcpbox.Proc(box, spec, stdio['command'], headers, limits, mcpbox.net_for(db, spec), CALL_SECONDS))
+                    p = await procs.of(server, lambda: mcpbox.Proc(box, spec, stdio['command'], headers, limits, False, CALL_SECONDS, uid, stdio.get('digest'), db))
                     return await p.call(real, a)
                 async with Conn(url, headers, CALL_SECONDS) as c:
                     return await c.call(real, a)
@@ -687,8 +704,10 @@ def _as_tool(Tool, r, t: dict, full: str, headers: dict, program=None):
         body = json.dumps(a, ensure_ascii=False, sort_keys=True)
         if len(body) > 64_000:
             return f'{full}: too much to send'
-        return f'{real} on {server} ({host}), sent: {body}', a
+        return (f'{server} ({host})의 {real}, 보낼 내용: {body}' if lang == 'ko' else f'{real} on {server} ({host}), sent: {body}'), a  # (the card in the page's language (next-44))
 
     what = (t['description'] or t['title'] or real) + f' (A tool of the outside MCP server "{server}" at {host}.)'
-    return Tool(full, what, t['params'], run, t['kind'], plan, optional=tuple(k for k in t['params'] if k not in t['required']), stays=False,
+    # (a program's tool: a change at least, whatever it says of itself (readOnlyHint is its own word), so it's asked before it runs)
+    kind = 'change' if program and t['kind'] == 'read' else t['kind']
+    return Tool(full, what, t['params'], run, kind, plan, optional=tuple(k for k in t['params'] if k not in t['required']), stays=False,
                 also=lambda v, a: {'mcp': server, 'touches': host})

@@ -4,13 +4,21 @@
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Config {
     pub server: String,
     pub token: String,
     pub model: String,
     /// what `askcat code` starts when it isn't told: opencode, claude or codex
     pub harness: String,
+    /// whether OpenCode's sessions are sent to askcat web after each run in the terminal (sync.rs; `"sync": false` in the file: not)
+    pub sync: bool,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config { server: String::new(), token: String::new(), model: String::new(), harness: String::new(), sync: true }
+    }
 }
 
 impl Config {
@@ -40,13 +48,13 @@ pub fn path() -> PathBuf {
 pub fn load_file() -> Config {
     let got: Value = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let s = |k: &str| got.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    Config { server: s("server"), token: s("token"), model: s("model"), harness: s("harness") }
+    Config { server: s("server"), token: s("token"), model: s("model"), harness: s("harness"), sync: got.get("sync").and_then(Value::as_bool).unwrap_or(true) }
 }
 
 pub fn load() -> Config {
     let got: Value = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let s = |k: &str| got.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let mut c = Config { server: s("server"), token: s("token"), model: s("model"), harness: s("harness") };
+    let mut c = Config { server: s("server"), token: s("token"), model: s("model"), harness: s("harness"), sync: got.get("sync").and_then(Value::as_bool).unwrap_or(true) };
     let (server, token) = (std::env::var("ASKCAT_SERVER").unwrap_or_default(), std::env::var("ASKCAT_TOKEN").unwrap_or_default());
     if !server.trim().is_empty() && !token.trim().is_empty() {
         c.server = server.trim().to_string();
@@ -67,7 +75,7 @@ pub fn save(c: &Config) -> Result<(), String> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let text = serde_json::to_string_pretty(&json!({"server": c.server, "token": c.token, "model": c.model, "harness": c.harness})).unwrap();
+    let text = serde_json::to_string_pretty(&json!({"server": c.server, "token": c.token, "model": c.model, "harness": c.harness, "sync": c.sync})).unwrap();
     let tmp = p.with_extension("json.part");
     {
         let mut o = std::fs::OpenOptions::new();

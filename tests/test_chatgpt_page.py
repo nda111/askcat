@@ -101,11 +101,16 @@ try:
 
     A = browse()
     # ---------- offered, and Settings' section ----------
-    A.click('#model'); A.get_by_role('menuitemradio', name='ChatGPT plan').click()
+    # (next-49: the model menu is corecat's, the windows': ChatGPT under Others, with Connect)
+    A.click('#model'); A.locator('[role=menu][data-state=open]').get_by_text('ChatGPT', exact=True).click()
     A.locator('#chatgpt-plan').wait_for(); btn = A.locator('#chatgpt-continue')
     check(btn.inner_text().strip() == 'Continue with ChatGPT' and btn.get_attribute('data-oai-siwc-button') == '' and btn.locator('svg').count() == 1, 'offered in the model picker; Settings opens at it, with OpenAI\'s button and logo')
     check(A.evaluate("getComputedStyle(document.querySelector('#chatgpt-continue')).backgroundColor") == 'rgb(0, 0, 0)', '…black, as approved')
     check(A.locator('#add-key').count() == 0, 'the keys\' form isn\'t opened for it')
+    # (task 57: OpenAI recommends the label and says nothing of other languages (developers.openai.com/siwc/website): in Korean, in Korean)
+    K0 = browse('ko-KR'); K0.click('#model'); K0.locator('[role=menu][data-state=open]').get_by_text('ChatGPT', exact=True).click(); K0.locator('#chatgpt-continue').wait_for()
+    check(K0.locator('#chatgpt-continue').inner_text().strip() == 'ChatGPT로 계속하기', f"Korean: the button's words in Korean ({K0.locator('#chatgpt-continue').inner_text()!r})")
+    shot(K0, 'chatgpt-continue-ko.png'); K0.context.close()
     shot(A, 'chatgpt-settings.png')
     # ---------- signed in by the server's own listener ----------
     with A.context.expect_page() as pi: btn.click()
@@ -120,7 +125,7 @@ try:
     A.locator('#chatgpt-who').wait_for(); check(fake.email in A.locator('#chatgpt-who').inner_text(), 'signed in, as whom')
     tab.close(); A.keyboard.press('Escape'); A.locator('#settings').wait_for(state='detached')
     # ---------- chosen and asked ----------
-    A.click('#model'); A.get_by_role('menuitemradio', name='GPT-6 (fake)').click()
+    A.click('#model'); A.locator('[role=menu][data-state=open]').get_by_text('ChatGPT', exact=True).hover(); A.get_by_role('menuitemradio', name='GPT-6 (fake)').click()
     A.locator('#plan-line').wait_for()
     check('Using ChatGPT plan' in A.locator('#plan-line').inner_text() and A.locator('#plan-line a').get_attribute('href') == 'https://chatgpt.com/settings/usage', '"Using ChatGPT plan" by the model, with Manage usage')
     shot(A, 'chatgpt-composer.png')
@@ -167,16 +172,16 @@ try:
     B.locator('#chatgpt-who').wait_for(); B.wait_for_timeout(500)
     check(B.locator('#chatgpt-welcome').count() == 0, 'pasted: signed in; "You\'re using your ChatGPT plan" not shown again')
     tab.close(); B.bring_to_front(); shot(B, 'chatgpt-pasted.png'); B.locator('#settings').get_by_role('button', name='Close').last.click(); B.locator('#settings').wait_for(state='detached')
-    B.click('#model'); B.get_by_role('menuitemradio', name='GPT-6 (fake)').click(); ask(B, 'hello from B'); done(B)
+    B.click('#model'); B.locator('[role=menu][data-state=open]').get_by_text('ChatGPT', exact=True).hover(); B.get_by_role('menuitemradio', name='GPT-6 (fake)').click(); ask(B, 'hello from B'); done(B)
     wait(B, "document.querySelector('#turns').innerText.includes('Hello from the plan.')"); check(True, 'and used there')
 
     # ---------- Korean, dark ----------
     K = browse('ko-KR', 'dark'); K.click('#side-settings'); K.locator('#chatgpt-plan').wait_for(); K.wait_for_timeout(400)
     txt = K.locator('#chatgpt-plan').inner_text()
-    check('사용량 관리' in txt and 'ChatGPT 요금제' in txt, 'Korean: its words (the button keeps OpenAI\'s)'); shot(K, 'chatgpt-ko-dark.png')
+    check('사용량 관리' in txt and 'ChatGPT 요금제' in txt, 'Korean: its words'); shot(K, 'chatgpt-ko-dark.png')
     # ---------- an account that isn't an admin: none of it while it's "admin" ----------
     N = browse(who='cat'); N.click('#model'); N.wait_for_timeout(300)
-    check(N.get_by_role('menuitemradio', name='ChatGPT plan').count() == 0, 'not an admin: not offered'); N.keyboard.press('Escape')
+    check(N.locator('[role=menu][data-state=open]').get_by_text('ChatGPT', exact=True).count() == 0, 'not an admin: not offered'); N.keyboard.press('Escape')
     N.click('#side-settings'); N.locator('#settings').wait_for(); N.wait_for_timeout(400); check(N.locator('#chatgpt-plan').count() == 0, '…nor in Settings')
     check(fake.log and all(k != 'authorize' or v['client_id'] in ('dynamic_agent_client',) or v['client_id'].startswith('oaiapp_') for k, v in [(x[0], x[1] if isinstance(x[1], dict) else {}) for x in fake.log] if k == 'authorize'), 'only the fake was asked')
 finally:

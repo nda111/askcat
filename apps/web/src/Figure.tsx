@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { docOf, inert, NO_WEBGL, type Kind } from './figure/doc'
 import { currentLang, t } from './i18n'
+import { Scroll } from './scrolls'
 import { canCopy, copyPng, saveNewToDbcat } from './pictures'
 import { aboutOf } from './shows'
 
@@ -174,7 +175,7 @@ export function Figure({ kind, code, id, big = false, onFailed }: { kind: Kind; 
       <AnimatePresence initial={false}>
         {seen && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="shrink-0 overflow-hidden">
-            <pre data-figure-source="" className="bg-muted max-h-80 overflow-auto rounded-md p-3 font-mono text-[0.82em] leading-relaxed whitespace-pre-wrap select-text">{kind === 'svg' ? code : pretty(code)}</pre>
+            <Scroll className="bg-muted max-h-80 rounded-md"><pre data-figure-source="" className="p-3 font-mono text-[0.82em] leading-relaxed whitespace-pre-wrap select-text">{kind === 'svg' ? code : pretty(code)}</pre></Scroll>
           </motion.div>
         )}
       </AnimatePresence>

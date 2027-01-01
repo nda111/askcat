@@ -127,6 +127,7 @@ try:
     check(g_ < o_, f'by their own times: the newer (with its branches) before the older ({order})')
     A.locator('#chat-list [data-kind=chat]', has_text='An old one').click(); A.locator('#chat-title').first.wait_for(); check(A.locator('header [data-imported=chatgpt]').get_attribute('title') == 'Imported from ChatGPT', 'its mark by the title, said')
     A.locator('#chat-list [data-kind=group]', has_text='Bakery names').click(); A.locator('#chat-list [data-kind=chat]', has_text='Bakery names').first.click(); A.locator('[data-missing]').wait_for()
+    A.locator('#turns [data-file="file-Logo1-logo.png"] img').wait_for(state='attached', timeout=15_000)  # (the picture's small copy: the server makes it a moment after the import, and the chip asks again every 1.5s (files.ts usePicture))
     check('Crumb & Co.' in A.locator('#turns').inner_text() and 'file-Gone2' in A.locator('[data-missing]').inner_text() and A.locator('#turns img').count() >= 1, 'the chat: its words, its picture, the one missing said'); shot(A, 'import-chat.png')
     check(Model.n == asked_before, f'no model was asked by any of it ({Model.n - asked_before})')
     A.click('#import-open'); A.locator('#import-chats').wait_for(); A.set_input_files('#import-file', str(export)); A.locator('#import-result[data-state=done]').wait_for(timeout=30_000); A.wait_for_timeout(300)

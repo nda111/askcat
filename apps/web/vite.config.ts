@@ -15,7 +15,7 @@ const LOCAL = TEST ? ' http://localhost:* http://127.0.0.1:* http://*.localhost:
 const CSP = [
   "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
   `img-src 'self' blob: data: https:${LOCAL}`, "font-src 'self' data:", `connect-src 'self' blob: https:${LOCAL}`, "worker-src 'self'",
-  `frame-src 'self' https:${LOCAL}`, "object-src 'none'", "base-uri 'self'", "form-action 'none'",
+  `frame-src 'self' https:${LOCAL}`, "object-src 'none'", "base-uri 'none'", "form-action 'none'",
 ].join('; ')
 const csp: Plugin = {
   name: 'askcat-csp',
@@ -77,20 +77,35 @@ for (const name of Object.keys((JSON.parse(readFileSync(here('package.json'), 'u
 // (the fonts corecat keeps: every page's letters)
 const fonts = realpathSync(['.', '..', '../..'].map((up) => here(`${up}/node_modules/@corecat/ui`)).find((at) => existsSync(at))!) + '/src/fonts'
 notices.set('ui-fonts', [['archivo', 'Archivo: Latin letters'], ['pretendard', 'Pretendard: Korean']].map(([dir, what]) => `${what} (OFL-1.1)\n\n${readFileSync(`${fonts}/${dir}/OFL.txt`, 'utf8').trim()}`).join('\n\n'))
+// (the handwritten "Beta" by the wordmark: Caveat's outlines, drawn once into a path by tools/beta_mark.py; no font file is in the page)
+notices.set('ui-fonts-beta', `Caveat: the "Beta" by askcat's name, as outlines (OFL-1.1)\n\n${readFileSync(here('src/beta-OFL.txt'), 'utf8').trim()}`)
 // (not in the page nor in askcat's wheel: installed with it, from PyPI, to install a workspace's packages)
 notices.set('uv', `uv (MIT OR Apache-2.0): installed beside askcat's server part, unchanged; https://github.com/astral-sh/uv\n\n${readFileSync(here('../plugin/uv-LICENSE-MIT.txt'), 'utf8').trim()}`)
+// (not in the page either: what the server part writes the files askcat makes with (makefile.py). fpdf2 and fontTools come from PyPI with
+// it; the two PDF fonts are in its wheel (askcat_server/fonts, made by tools/pdf_fonts.py from corecat's, whose licence texts they keep))
+notices.set('pdf-fpdf2', `fpdf2 (LGPL-3.0-only): installed beside askcat's server part, unchanged, to write the PDFs askcat makes; https://github.com/py-pdf/fpdf2\n\n${readFileSync(here('../plugin/fpdf2-LICENSE-LGPL-3.0.txt'), 'utf8').trim()}`)
+notices.set('pdf-fonttools', `fontTools (MIT): installed beside askcat's server part with fpdf2, unchanged; https://github.com/fonttools/fonttools\n\n${readFileSync(here('../plugin/fonttools-LICENSE-MIT.txt'), 'utf8').trim()}`)
+notices.set('pdf-fonts', `The fonts of the PDFs askcat makes, in askcat's server part (OFL-1.1): Archivo (latin-regular.ttf, latin-bold.ttf), static instances of Archivo; and "CSW Hangul" (korean-regular.ttf, korean-bold.ttf), a Modified Version of Pretendard, renamed as its licence asks\n\n${[['archivo', 'Archivo'], ['pretendard', 'Pretendard']].map(([dir, what]) => `${what}:\n\n${readFileSync(`${fonts}/${dir}/OFL.txt`, 'utf8').trim()}`).join('\n\n')}`)
+// (the PDFs' emoji: Noto Color Emoji's COLRv1 build with a character of its own for each sequence, by tools/emoji_font.py; its licence kept beside it)
+notices.set('pdf-fonts-emoji', `The emoji of the PDFs askcat makes, in askcat's server part (OFL-1.1): "CSW Emoji" (emoji.ttf), a Modified Version of Noto Color Emoji (Copyright 2022 Google Inc.), its COLRv1 build from https://github.com/googlefonts/noto-emoji, renamed\n\n${readFileSync(here('../plugin/askcat_server/fonts/OFL-noto-emoji.txt'), 'utf8').trim()}`)
 const told = `THIRD-PARTY NOTICES\n\naskcat is made with the software below, each under its own licence.\naskcat's own licence is another: the GNU Affero General Public License, version 3 (the file LICENSE).\nThis file is written by the build (apps/web/vite.config.ts).\n\n${[...notices].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, text]) => text || []).join(`\n\n${'-'.repeat(80)}\n\n`)}\n`
 // (then the terminal app's Rust crates, as tools/crate_notices.py wrote them from apps/cli/Cargo.lock)
 const crates = existsSync(here('../cli/THIRD_PARTY_CRATES.txt')) ? readFileSync(here('../cli/THIRD_PARTY_CRATES.txt'), 'utf8') : ''
 const toldAll = crates ? `${told}\n${'='.repeat(80)}\n\n${crates}` : told
 for (const to of [here('../../THIRD_PARTY_NOTICES.txt'), here('public/licenses.txt')]) if (!existsSync(to) || readFileSync(to, 'utf8') !== toldAll) writeFileSync(to, toldAll)
 
+// (corecat's views in cards, 1.12.0: drawn where the corecat the page is built with has them; the published site, on 1.8.0, shows a card's text)
+const askView = existsSync(fonts.replace(/\/fonts$/, '/ask/view.tsx')) ? here('corecat-ask/real.ts') : here('corecat-ask/none.ts')
+
+// (__BUILT__, the build time About shows: ASKCAT_BUILT when it is set, else now. release.yml sets it to the time a release's kept
+// wheel carries, so that CI's own build of it holds the same bytes: release_files.py built-time)
 export default defineConfig({
-  define: { __TEST__: JSON.stringify(TEST), __VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version), __BUILT__: JSON.stringify(new Date().toISOString()) },
+  define: { __TEST__: JSON.stringify(TEST), __VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version), __BUILT__: JSON.stringify(process.env.ASKCAT_BUILT || new Date().toISOString()) },
   base: './',
   // (corecatUi first: React loaded once, the app's; and corecat's loading between pages in each)
   // (corecat beside it while 2.0 is made: its own vite types, the same in all but name)
   plugins: [corecatUi() as unknown as Plugin, react(), tailwindcss(), csp, charts],
+  resolve: { alias: { 'askcat:ask-view': askView } },
   server: { port: 5178, strictPort: true },
-  build: { rollupOptions: { input: [here('index.html'), here('privacy.html')] } },
+  build: { rollupOptions: { input: [here('index.html'), here('privacy.html'), here('unlock/index.html')] } },  // (unlock/: a hidden frame's, src/unlock.ts)
 })

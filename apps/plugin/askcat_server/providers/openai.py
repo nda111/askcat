@@ -11,8 +11,47 @@ PASSED = ('messages', 'tools', 'tool_choice', 'temperature', 'top_p', 'max_token
           'presence_penalty', 'frequency_penalty', 'response_format', 'parallel_tool_calls', 'reasoning_effort', 'user')
 
 
+WORDS = ('text', 'content', 'input_text')  # (a part's keys whose value is the person's own words: an address in them is only words)
+AWAY = ('http:', 'https:', '//', '\\\\')
+
+
+def addressed(messages) -> str | None:
+    """The first part of a message that points at an address instead of carrying its bytes (an image_url, audio_url, video_url, a file's
+    file_url…: any *_url, however deep in the part, that isn't data:; or any other key whose value is an address, http(s) or //), as its
+    key; None: there's none. Words (WORDS) are words, whatever they say"""
+    def away(v) -> bool:
+        return isinstance(v, str) and v.strip().lower().startswith(AWAY)
+
+    def walk(x, depth=0):
+        if depth > 8:
+            return 'too deep'
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if isinstance(k, str) and k.endswith('_url'):
+                    url = v.get('url') if isinstance(v, dict) else v
+                    if not isinstance(url, str) or not url.strip().lower().startswith('data:'):
+                        return k
+                if k not in WORDS and away(v):
+                    return str(k)
+                if isinstance(v, (dict, list)) and (got := walk(v, depth + 1)):
+                    return got
+        elif isinstance(x, list):
+            for v in x:
+                if away(v):
+                    return 'an address'
+                if (got := walk(v, depth + 1)):
+                    return got
+        return None
+    for m in messages if isinstance(messages, list) else ():
+        content = m.get('content') if isinstance(m, dict) else None
+        if isinstance(content, list) and (got := walk(content)):
+            return got
+    return None
+
+
 class OpenAI(Provider):
     kind = 'openai'
+    inline_only = False  # (the admin's own servers (vLLM, LM Studio…), on the server's network: they'd fetch an address themselves, from there)
 
     def headers(self) -> dict:
         return {'Authorization': f'Bearer {self.key}'} if self.key else {}
@@ -56,6 +95,8 @@ class OpenAI(Provider):
         return vectors, int(u.get('prompt_tokens') or u.get('total_tokens') or 0)
 
     async def stream(self, req: dict):
+        if self.inline_only and (k := addressed(req.get('messages'))):
+            raise ProviderError(400, f'a picture or sound for a model on the server has to be in the request itself (a data: address), not at an address ({k})', 'invalid_request')
         if responses_only(req['model']):
             async for c in responses_stream(self, req):
                 yield c

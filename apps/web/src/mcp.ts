@@ -12,7 +12,9 @@ export type McpTool = { name: string; title: string; description: string; kind: 
 /** A program's: a registry's package with its version pinned, run in askcat's sandbox (mcpbox.py); `command`: what it's run with */
 export type McpStdio = { type: 'pypi' | 'npm'; package: string; version: string; command?: string }
 /** As the server looked at it, before it's added (a program's: `stdio`, and whether the admin lets it reach the network) */
-export type McpSeen = { url: string; host: string; title: string; version: string; about: string; tools: McpTool[]; stdio?: McpStdio; net?: boolean }
+/** (a program's) what it installs: each package, its version and a hash (npm's sha512 of its file; a wheel's sha256 of its RECORD) */
+export type McpResolved = { name: string; version: string; hash: string }
+export type McpSeen = { url: string; host: string; title: string; version: string; about: string; tools: McpTool[]; stdio?: McpStdio; net?: boolean; resolved?: McpResolved[] }
 export type McpServer = McpSeen & { id: number; name: string; found: string; heads: string[]; sealed: string | null; key_here: boolean; needs_key: boolean; reads: number; changes: boolean; looked_at: number }
 export type RegistryHeader = { name: string; about: string; secret: boolean; required: boolean; value?: string }
 export type RegistryRemote = { type: string; url: string; headers: RegistryHeader[]; ok: boolean; why?: 'sse' | 'template' | 'address' | 'other' }

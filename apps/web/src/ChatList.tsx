@@ -8,7 +8,7 @@ import { SortableTree } from '@corecat/ui/components/sortable-tree'
 import { createDrag } from '@corecat/ui/lib/drag'
 import { createSelection } from '@corecat/ui/lib/selection'
 import { moveIn } from '@corecat/ui/lib/tree'
-import { transitions } from '@corecat/ui/motion'
+import { stillNow, transitions } from '@corecat/ui/motion'
 import { cn } from 'cn'
 import { ChevronRight, Folder, FolderOpen, FolderPlus, GitBranch, Import, MessageSquare, Pencil, Star, StarOff, Trash2 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
@@ -17,7 +17,7 @@ import { did, newGroup, nodesOf, openChat, placeAll, redo, renameChat, takeOut, 
 import { isKey, isTyping } from '@corecat/ui/lib/keys'
 import { CheckCheck, FileDown, FolderOutput, MessageSquareText } from 'lucide-react'
 import { DbcatLogo } from '@corecat/ui/drive'
-import { downloadChat, saveChat } from './Export'
+import { comesZipped, downloadChat, saveChat } from './Export'
 import { useEffect } from 'react'
 import { openTrash } from './ui'
 import { toImportSettings } from './Import'
@@ -28,6 +28,8 @@ import { wordsOf } from './shows'
 import { asMenuShuts, KEYS, NO_KEY } from './commands'
 import { NameField } from './Sidebar'
 import { openFind, useSearch } from './find'
+import { TerminalFound, TerminalGroup } from './Terminal'
+import { searchTerminal, useTerminal } from './terminal'
 
 type Payload = { kind: 'chats'; ids: string[] }
 const drag = createDrag<Payload>({ kind: (p) => p.kind })
@@ -73,10 +75,31 @@ function found(chats: Chat[], q: string) {
 }
 
 export function ChatList({ onPicked }: { onPicked?: () => void }) {
-  const c = useChats(), openSet = useOpen(), chosen = picked.use()
-  const [naming, setNaming] = useState<string | null>(null), q = useSearch()
+  const c = useChats(), openSet = useOpen()
+  const [naming, setNaming] = useState<string | null>(null), q = useSearch(), term = useTerminal()
+  // (the terminal's sessions searched on the server, as the words settle)
+  useEffect(() => { const timer = setTimeout(() => void searchTerminal(q), q.trim() ? 200 : 0); return () => clearTimeout(timer) }, [q])
   const nodes = useMemo(() => nodesOf(c.chats), [c.chats])
-  const to = (id: string) => { openChat(id); onPicked?.() }
+  // (the chat shown, opened again: to its message box all the same, as another one would be (its box takes the focus as it opens), and the list's keys aren't on it there. A frame
+  // later, as the list takes the focus with the click first. A key pressed before that frame is the message box's too (keysAt): the focus goes there with it, and F2 renames the chat
+  // shown, as from the box. Before, the list had the focus with no row picked, and F2 then did nothing (test_app, now and then; every time with no wait: test_shortcuts_page))
+  const boxSoon = useRef(0)
+  const to = (id: string) => {
+    const again = id === c.open; openChat(id); onPicked?.()
+    cancelAnimationFrame(boxSoon.current); boxSoon.current = 0
+    if (again) boxSoon.current = requestAnimationFrame(() => { boxSoon.current = 0; if (!isTyping(document.activeElement)) document.getElementById('ask')?.focus({ preventScroll: true }) })
+  }
+  // (the chat shown, in sight in the list: the groups it's in opened, as a new branch's is made (its chat and the one branched in a group of
+  // their own), and its row scrolled to. As another chat is shown, or the one shown is put in a group: one shut by the person after that stays shut)
+  const parentOf = (id: string | null) => c.chats.find((x) => x.id === id)?.parent ?? null
+  const parentNow = parentOf(c.open)
+  useEffect(() => {
+    if (!c.open) return
+    let up = parentNow, opened = false
+    for (let n = 0; up && n < 50; n++, up = parentOf(up)) if (!open.has(up)) { setOpen(up, true); opened = true }
+    const id = c.open, timer = setTimeout(() => document.querySelector(`#chat-list [data-chat="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', behavior: stillNow() ? 'auto' : 'smooth' }), opened ? 320 : 60)
+    return () => clearTimeout(timer)
+  }, [c.open, parentNow])
   // (what's picked as it is now: the rows aren't drawn again each time that changes, and theirs may be an old one)
   const many = (id: string) => { const now = picked.get(); return now.has(id) && now.size > 1 ? [...now] : [id] }
   /** To the trash (D), as the other apps: no question first; Undo (the toast, or Ctrl+Z), or Restore from the trash */
@@ -105,13 +128,21 @@ export function ChatList({ onPicked }: { onPicked?: () => void }) {
       [...(n.kind === 'group' ? [] : [{ label: n.fav ? t('unfavourite') : t('favourite'), icon: n.fav ? StarOff : Star, ...KEYS.favourite, run: () => toggleFav([n.id]) }]),
         ...(inGroup(n) ? [{ label: t('removeFrom', { name: groupName(n) }), icon: FolderOutput, ...KEYS.takeOut, run: () => takeOut([n.id]) }] : []),
         { label: t('selectAll'), icon: CheckCheck, ...KEYS.selectAll, run: () => picked.set(nodes.map((x) => x.id)) }],
-      n.kind === 'group' ? [] : [{ label: t('exportChat'), icon: FileDown, run: () => void downloadChat(n.id, nameOf(n)) }, { label: t('exportChatSave'), icon: DbcatLogo, run: () => void saveChat(n.id, nameOf(n)) }],
+      // (to read: one chat, Markdown, a .zip with its files if it has some (said so); a group, a .zip of its chats)
+      n.kind === 'group'
+        ? [{ label: t('exportGroup'), icon: FileDown, run: () => void downloadChat(n.id, nameOf(n), true) }, { label: t('exportGroupSave'), icon: DbcatLogo, run: () => void saveChat(n.id, nameOf(n), true) }]
+        : [{ label: t(comesZipped(n) ? 'exportChatZip' : 'exportChat'), icon: FileDown, run: () => void downloadChat(n.id, nameOf(n)) }, { label: t(comesZipped(n) ? 'exportChatSaveZip' : 'exportChatSave'), icon: DbcatLogo, run: () => void saveChat(n.id, nameOf(n)) }],
       [{ label: t('remove'), icon: Trash2, ...KEYS.trash, destructive: true, run: () => remove([n.id]) }],
     ].filter((g) => g.length)
   }
-  // (the shared keys, on what's picked, else the chat shown: what their menu has, and nothing else. Never a letter typed in a field, nor under a dialog. A click on a chat opens it and
-  // goes to the message box, where a D is a d; F2, which types nothing, renames the chat shown from there too)
-  const chosenNow = () => [...(chosen.size ? chosen : c.open ? [c.open] : [])].filter((id) => c.chats.some((x) => x.id === id && !x.trashed))
+  // (the shared keys: heard in the list alone (its rows, or the list itself), on the rows picked there, or the row of the favourites or the search that has the focus. Never on the chat
+  // shown because it's shown: a D pressed after a click in the conversation, on a button, or on nothing is nobody's. Never a letter typed in a field, nor under a dialog. A click on a chat
+  // opens it and goes to the message box, where a D is a d; F2, which types nothing, renames the chat shown from there)
+  const chosenAt = (at: Element) => {
+    const own = at.closest<HTMLElement>('[data-fav], [data-found-chat]'), id = own?.dataset.fav ?? own?.dataset.foundChat
+    const ids = id ? [id] : at.closest('#chat-list [role=tree]') ? [...picked.get()] : []
+    return ids.filter((x) => c.chats.some((y) => y.id === x && !y.trashed))
+  }
   // (a row's menu opened: it's the one picked, if it isn't among those picked, as in the other apps; shut, the keys are the list's again, on that row)
   const menuFor = (id: string) => (on: boolean) => {
     if (on) { if (!picked.get().has(id) && !matchMedia('(pointer: coarse)').matches) picked.set([id], id) } // (as a click picks: the list's arrows and Enter go from it too)
@@ -119,22 +150,32 @@ export function ChatList({ onPicked }: { onPicked?: () => void }) {
   }
   const keysAt = useRef<(e: globalThis.KeyboardEvent) => void>(() => {})
   keysAt.current = (e) => {
+    if (boxSoon.current && e.target instanceof Element && e.target.closest('#chat-list') && !e.isComposing) {
+      cancelAnimationFrame(boxSoon.current); boxSoon.current = 0
+      document.getElementById('ask')?.focus({ preventScroll: true })
+      if (isKey(e, KEYS.rename.key) && c.chats.some((x) => x.id === c.open && !x.trashed)) { e.preventDefault(); setNaming(c.open) }
+      return
+    }
     const shown = document.querySelector('[role=menu][data-state=open]')
     // (not one the menu has taken already: its row pressed, what was pointed at is so no more)
     if (shown && e.key === 'Enter' && !e.defaultPrevented && !shown.querySelector('[data-highlighted]')) { const row = shown.querySelector<HTMLElement>(`[data-item="${CSS.escape(t('open'))}"]`); if (row) { e.preventDefault(); row.click() } return }
     if (shown || e.defaultPrevented || document.querySelector('[role=dialog][data-state=open]')) return
-    if (isTyping(e.target)) { if (isKey(e, KEYS.rename.key) && e.target === document.getElementById('ask') && c.chats.some((x) => x.id === c.open)) { e.preventDefault(); setNaming(c.open) } return }
-    const sel = chosenNow()
+    if (e.isComposing) return // (a letter being composed: the field's, or nobody's. A Hangul keyboard's keys outside a field (Process, 229) are keys still, as keyOf reads them)
+    if (isTyping(e.target)) { if (isKey(e, KEYS.rename.key) && e.target === document.getElementById('ask') && c.chats.some((x) => x.id === c.open && !x.trashed)) { e.preventDefault(); setNaming(c.open) } return }
+    // (Ctrl+Z and Ctrl+Shift+Z: the app's steps (the list's, and the conversation's edits and milestones), from anywhere but a field; they're held with Ctrl, and nothing's lost by them)
     if (isKey(e, { key: 'z', ctrl: true })) { if (undo()) e.preventDefault(); return }
     if (isKey(e, { key: 'z', ctrl: true, shift: true })) { if (redo()) e.preventDefault(); return }
+    const at = e.target instanceof Element ? e.target : null
+    if (!at?.closest('#chat-list')) return
+    const sel = chosenAt(at)
     // (several: what's done to each of them; one: what its menu has)
     const one = sel.length === 1 ? c.chats.find((x) => x.id === sel[0]) : undefined, row = one && menu(one).flat().find((i) => i.key && isKey(e, i.key))
-    if (row) { e.preventDefault(); row.run?.(); return }
-    if (one && isKey(e, KEYS.open.key) && one.kind !== 'group' && one.id !== c.open && !(e.target as Element).closest?.('button, a, [role=treeitem]')) { e.preventDefault(); to(one.id); return }
+    if (row) { e.preventDefault(); if (!(row.destructive && e.repeat)) row.run?.(); return } // (a key held down: once)
+    if (one && isKey(e, KEYS.open.key) && one.kind !== 'group' && one.id !== c.open && !at.closest('button, a, [role=treeitem]')) { e.preventDefault(); to(one.id); return }
     if (isKey(e, KEYS.newGroup.key)) { e.preventDefault(); addGroup(); return }
-    if (isKey(e, KEYS.selectAll.key) && (e.target as Element).closest?.('#chat-list')) { e.preventDefault(); picked.set(nodes.map((x) => x.id)); return }
+    if (isKey(e, KEYS.selectAll.key)) { e.preventDefault(); picked.set(nodes.map((x) => x.id)); return }
     if (sel.length < 2) return
-    if (isKey(e, KEYS.trash.key)) { e.preventDefault(); remove(sel) }
+    if (isKey(e, KEYS.trash.key)) { e.preventDefault(); if (!e.repeat) remove(sel) }
     else if (isKey(e, KEYS.takeOut.key)) { const out = sel.filter((id) => { const n = c.chats.find((x) => x.id === id); return n && inGroup(n) }); if (out.length) { e.preventDefault(); takeOut(out) } }
     else if (isKey(e, KEYS.favourite.key)) { const fav = sel.filter((id) => c.chats.find((x) => x.id === id)?.kind !== 'group'); if (fav.length) { e.preventDefault(); toggleFav(fav) } }
   }
@@ -147,7 +188,7 @@ export function ChatList({ onPicked }: { onPicked?: () => void }) {
       <AnimatePresence mode="popLayout" initial={false}>
         {results ? (
           <motion.ul key="found" id="chat-found" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.fast} className="flex flex-col gap-0.5">
-            {results.length === 0 && <li className="text-muted-foreground px-3 py-1 text-xs">{t('nothingFound')}</li>}
+            {results.length === 0 && !term.found?.length && <li className="text-muted-foreground px-3 py-1 text-xs">{t('nothingFound')}</li>}
             <AnimatePresence initial={false}>{results.map(({ chat, line }, i) => (
               <motion.li key={chat.id} data-found-chat={chat.id} layout="position" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0, transition: { ...transitions.base, delay: Math.min(i, 10) * 0.025 } }}
                 exit={{ opacity: 0, y: -4, transition: transitions.fast }} transition={{ layout: transitions.move }}>
@@ -157,6 +198,7 @@ export function ChatList({ onPicked }: { onPicked?: () => void }) {
                 </button>
               </motion.li>
             ))}</AnimatePresence>
+            <li><TerminalFound onPicked={onPicked} /></li>
           </motion.ul>
         ) : (
           <motion.div key="tree" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.fast}>
@@ -203,6 +245,7 @@ export function ChatList({ onPicked }: { onPicked?: () => void }) {
                     </div>
                   </ActionMenu>
                 )} />
+            <TerminalGroup open={!openSet.has('terminal:shut')} onOpen={(on) => setOpen('terminal:shut', !on)} onPicked={onPicked} />
             {/* (the Trash, after the last chat, as tabcat's and bibcat's: how many are in it) */}
             <button type="button" id="trash-row" onClick={openTrash}
               className="text-muted-foreground hover:text-foreground hover:bg-accent mt-0.5 flex h-9 w-full items-center gap-2.5 rounded-md px-3 text-sm transition-colors [&_svg]:size-4">

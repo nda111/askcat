@@ -79,6 +79,7 @@ def head(now: float) -> str:
 
 
 def text(c: dict, now: float | None = None) -> str:
+    from .exporter import call_words, step_words
     day = lambda at: time.strftime('%Y-%m-%d %H:%M', time.localtime(at / 1000)) if isinstance(at, (int, float)) and 0 < at < 4e12 else ''
     out = [head(time.time() if now is None else now), f"# {' '.join(str(c.get('title') or 'Chat').split())}", f"{day(c.get('at'))} · {c.get('model') or ''}".strip(' ·')]
     if c.get('summary'):
@@ -93,8 +94,8 @@ def text(c: dict, now: float | None = None) -> str:
         did = []
         for s in ((t.get('web') or {}).get('steps') or []):
             did.append(f"searched the web: {s.get('q')}" if s.get('k') == 'search' else f"read {s.get('url')}")
-        for s in ((t.get('work') or {}).get('steps') or []):
-            did.append(f"{str(s.get('k')).replace('_', ' ')}" + (f": `{' '.join(str(s['what']).split())[:200]}`" if s.get('what') else '') + (' (failed)' if s.get('state') == 'failed' else ' (taken back)' if s.get('undone') else ''))
+        did += [step_words(s) for s in ((t.get('work') or {}).get('steps') or []) if isinstance(s, dict)]
+        did += [x for c in (t.get('calls') or []) if (x := call_words(c))]
         if did:
             out.append('\n'.join(f'- {x}' for x in did))
         if t.get('content'):

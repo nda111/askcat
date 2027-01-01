@@ -26,8 +26,8 @@ MOST_LOOKS = 4      # (looks of an account waiting at once)
 MOST_TREE = 8 << 20  # (bytes of a repository's tree, as GitHub lists it)
 MOST_CHOICES = 50
 SHOWN_TEXT = 200_000  # (characters of a file shown on the page, besides SKILL.md, which is shown whole)
-OWNER = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$')
-REPO = re.compile(r'^[A-Za-z0-9._-]{1,100}$')
+OWNER = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\Z')
+REPO = re.compile(r'^[A-Za-z0-9._-]{1,100}\Z')
 HEADERS = {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'askcat'}
 
 _looks: dict[tuple[int, str], dict] = {}

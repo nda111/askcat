@@ -721,7 +721,7 @@ class Here:
             parts.append(self.cannot())
         elif self.tools:
             names = ' and '.join(t.name for t in self.tools)
-            parts.append(f'The person asks you to change what you remember of them for later chats: call the tool {names} now, before you write anything, once for each fact. Only what they wrote themselves can be kept. Then say in a few words what you did. Without the tool nothing is remembered or forgotten: never say it was.')
+            parts.append(f'The person asks you to change what you remember of them for later chats: call the tool {names} now, before you write anything, once for each fact. Only what they wrote themselves can be kept. Then say in a few words, in plain words, that you will remember it (or have forgotten it): never name the tool, nor say that you used or called one. Without the tool nothing is remembered or forgotten: never say it was.')
         elif self.asked and self.mode() != 'plan':
             parts.append('The person asks you to change what you remember of them for later chats. askcat does that itself, right after your answer, if it can: answer shortly, and do not promise that it was done.')
         elif not self.asked and self.words and speaks_of_always(self.words[-1]) and not (self.on and self.set['auto'] and self.mode() != 'plan' and lasting_wishes(to_read(self.words[-1]))):
@@ -808,13 +808,30 @@ class Here:
             return f"Forgotten: {a['text']}." + self._then()
         return Tool('forget', 'Forget one fact you remember about the person, as they just asked.', {'what': {'type': 'string', 'description': 'The fact to forget, copied as it stands among those you remember'}}, run, 'read', plan)
 
+    def follow(self):
+        """For tools.rounds' `follow`: the person asked plainly to remember something ("기억해줘: …", "remember that …"), remember is given and
+        wasn't called: told once to call it now (next-44: it said it would remember, and with auto-memory off nothing would have been kept)"""
+        if not any(t.name == 'remember' for t in self.tools) or self.asked not in ('keep', 'both') or not self.words or soft(self.words[-1]):
+            return None
+        told = []
+
+        def note(text: str, called: list) -> str | None:
+            if told or any(n == 'remember' for n, _ in called):
+                return None
+            told.append(1)
+            return ('[askcat, not the person: the person asked you to remember this: call remember now, with the fact in their own words and '
+                    'language. Never quote this note.]')
+        return note
+
     def _not(self, why: str, ko: str) -> str:
         """What the model's told as nothing was kept: plainly, and in the person's language, or it says that it was"""
         return f'NOT KEPT: {why} Tell the person plainly that you did not remember it, and why.' + (f' (기억하지 않았습니다. {ko} 기억하지 않았다고 한국어로 분명히 말하세요.)' if tongue(self.words[-1]) == 'Korean' else '')
 
     def _then(self) -> str:
         to = tongue(self.words[-1])
-        return f' Say so in a few words, in {to}, and answer the rest if there is any.' + (' 한국어로 답하세요.' if to == 'Korean' else '')
+        # (hubcat's s7: "제가 … 기억하도록 remember 도구를 사용했습니다": said as what is remembered, never as a tool used)
+        return (f' Say so in a few words, in {to}, as what you will remember (or have forgotten), never naming the tool or saying that you used one; and answer the rest if there is any.'
+                + (' 도구 이름은 말하지 말고 한국어로 답하세요.' if to == 'Korean' else ''))
 
     def _still(self) -> bool:
         return accounts.same(self.core.db, self.who) and settings(self.core.db, self.uid)['use'] and self.mode() != 'plan'
@@ -936,6 +953,9 @@ def taken(said: str | None, words: str, known: list[dict], asked: str) -> list[t
             # (a clause of a question may be a fact; a question isn't)
             if once(words, fact, x['kind']) or x['kind'] not in KEPT or quote.endswith(('?', '？')) or private(fact) or private(words) or OTHERS.search(fact) or PASSING.search(fact):
                 continue
+            # (nor what's of askcat itself, a request with nothing of the person in it, or small talk (task 55, 24 and "눈치"))
+            if OURS.search(fact) or OURS.search(quote) or chatter(words) or x['kind'] != KINDS[2] and asks_only(words, quote):
+                continue
         elif asked == 'keep' and soft(words) and once(words, fact, x['kind']):
             continue
         # (one put in another's place has to be about the same: else it's beside it)
@@ -944,6 +964,41 @@ def taken(said: str | None, words: str, known: list[dict], asked: str) -> list[t
         if not any(f and alike(f, fact) > 0.7 for f, _ in out):
             out.append((fact, old and old['id']))
     return out[:3]
+
+
+# (what isn't the person's but this server's: its apps, their tools, askcat; that they talk to an AI. "bibcat 라이브러리 사용" was kept from a
+# request to write from the library (task 55, 24))
+OURS = re.compile(r'(?<![A-Za-z0-9])(tab|pdf|bib|db|ask|hub|core)cat(?![A-Za-z0-9])|(?<![A-Za-z0-9_])[a-z]+_[a-z]+(_[a-z]+)*(?![A-Za-z0-9_])'
+                  r'|(AI|인공지능|챗봇|어시스턴트|ChatGPT|챗GPT|GPT|Claude|Gemini|LLM|언어 ?모델)\s*(를|을|와|과|에게|한테|랑|하고)?\s*(\S+\s+){0,2}?(사용|씀|쓰|써|이용|활용|대화|물어|질문|부탁)'
+                  r'|\b(uses?|using|talks? (to|with)|chats? with|asks?|relies on)\s+(an? |the )?(AI|chatbot|assistant|ChatGPT|Claude|Gemini|LLMs?|language models?)\b', re.I)
+# (said of oneself: in English, "I", "my", "we"; in Korean, TELLS_KO)
+SELF_EN = re.compile(r"\b(i|i['’]m|im|i['’]ve|i['’]d|i['’]ll|my|mine|we|we['’]re|our|ours)\b", re.I)
+# (small talk, and questions about words or languages: "sari sari가 무슨 뜻이야?", "몇 개 언어 할 줄 알아?")
+SMALL_TALK = re.compile(r'^\W*((hi|hello|hey|thanks?|thank you|ok(ay)?|cool|nice|great|lol|haha|yes|no|yeah|yep|sure|bye|good (morning|night|evening)|안녕\S*|고마워\S*|감사\S*|ㅋ+|ㅎ+|ㅇㅇ|응+|네+|그래\S*|좋아\S*|알겠\S*|오케이|굿|잘 ?자\S*|잘 ?가\S*)\W*)+$', re.I)
+ABOUT_WORDS = re.compile(r'무슨 ?(뜻|말|의미)|뜻이 ?(뭐|뭔|무엇)|의미가 ?(뭐|뭔|무엇)|뭐라는|뭐라고 ?(해|하|말)|어떻게 ?(읽|발음|말해|말하)|발음|번역하면|(무슨|어떤|몇 ?개의?|몇 ?가지) ?(언어|나라 ?말)|언어(를|을)? ?(할 ?줄|할 수|하니|해\?|알아|아니)|말 ?할 ?줄'
+                         r'|\b(what does .{1,60} mean|what .{1,30} means|meaning of|how (do|would|should) (you|i|we) say|how to (say|pronounce)|pronounc\w+|what languages?|which languages?|(do|can) you speak|languages? (do|can) you|translate (the|this) word)\b', re.I)
+
+
+def chatter(words: str) -> bool:
+    """Whether a message is small talk, or a question about words or languages: nothing of it is kept by itself. Nor one in a script
+    these checks can't read (not Latin, Hangul, kana or Chinese), short: a fact can't be told from small talk there"""
+    w = (words or '').strip()
+    if SMALL_TALK.match(w) or ABOUT_WORDS.search(w):
+        return True
+    letters = re.findall(r'[^\W\d_]', w)
+    other = [c for c in letters if not re.match(r'[A-Za-z\u00c0-\u024f가-힣\u3130-\u318f\u3040-\u30ff\u4e00-\u9fff]', c)]
+    return bool(letters) and len(other) > len(letters) / 2 and len(w.split()) <= 15
+
+
+def asks_only(words: str, quote: str) -> bool:
+    """Whether the sentence a quote is from asks for something and says nothing of the person ("내 bibcat 라이브러리에 있는 논문들을 인용해서 … 써 줘")"""
+    said = [x for x in re.split(r'(?<=[.!?。？！])\s+|\n+', words) if x.strip()]
+    q = _flat(quote)
+    s = next((x for x in said if q and q in _flat(x)), None) or (quote if quote else '')
+    if not s:
+        return False
+    asking = ASKING.search(s) or ASKING_EN.search(s) or ASKING_KO.search(s) or s.rstrip().endswith(('?', '？'))
+    return bool(asking) and not (TELLS_KO.search(s) or SELF_EN.search(s))
 
 
 def _wished(words: str, fact: str) -> bool:

@@ -2,13 +2,13 @@
 // provider and model: requests, tokens in and out, time (what a local model costs), cost where the provider says it
 import { Button } from '@corecat/ui/components/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@corecat/ui/components/dialog'
-import { ScrollArea } from '@corecat/ui/components/scroll-area'
 import { BarChart3 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { limits, usage, type Limits, type UsageRow } from './api'
 import { useChats } from './chats'
 import { t } from './i18n'
+import { Scroll, useDialogScroll } from './scrolls'
 import { openUsage } from './ui'
 import { LOCAL_PICTURES, modelName } from './models'
 import { ManageUsage } from './ChatGPTPlan'
@@ -59,20 +59,20 @@ function Left({ l }: { l: Limits }) {
 }
 
 export function UsageDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [rows, setRows] = useState<UsageRow[] | null>(null), [left, setLeft] = useState<Limits | null>(null)
+  const [rows, setRows] = useState<UsageRow[] | null>(null), [left, setLeft] = useState<Limits | null>(null), { area, keys } = useDialogScroll()
   useEffect(() => { if (open) { setRows(null); setLeft(null); void usage(30).then(setRows, () => setRows([])); void limits().then(setLeft, () => {}) } }, [open])
   const total = (rows ?? []).reduce((a, r) => ({ requests: a.requests + r.requests, prompt: a.prompt + r.prompt, completion: a.completion + r.completion, seconds: a.seconds + r.seconds, cost: a.cost + r.cost }),
     { requests: 0, prompt: 0, completion: 0, seconds: 0, cost: 0 })
   const cell = 'px-2 py-1.5 text-right tabular-nums'
   return (
     <Dialog open={open} onOpenChange={(now) => { if (!now) onClose() }}>
-      <DialogContent id="usage" aria-describedby={undefined} className="flex max-h-[90dvh] flex-col sm:max-w-2xl">
+      <DialogContent id="usage" aria-describedby={undefined} onKeyDown={keys} className="flex max-h-[90dvh] flex-col sm:max-w-2xl">
         <DialogHeader><DialogTitle className="flex items-center gap-2"><BarChart3 className="size-5" />{t('usageTitle')}</DialogTitle></DialogHeader>
         {rows && rows.length === 0 && <p className="text-muted-foreground text-sm">{t('usageNone')}</p>}
         {rows && rows.length > 0 && (
-          <ScrollArea firm slim className="min-h-0 flex-1 rounded-lg border">
+          <Scroll ref={area} className="min-h-0 flex-1 rounded-lg border">
             <table className="w-full text-xs">
-              <thead className="text-muted-foreground bg-muted/60 sticky top-0"><tr>
+              <thead data-stays="" className="text-muted-foreground bg-muted/60 sticky top-0"><tr>
                 <th className="px-2 py-1.5 text-left font-medium">{t('uDay')}</th><th className="px-2 py-1.5 text-left font-medium">{t('uModel')}</th>
                 <th className={cell}>{t('uRequests')}</th><th className={cell}>{t('uIn')}</th><th className={cell}>{t('uOut')}</th><th className={cell}>{t('uTime')}</th><th className={cell}>{t('uCost')}</th>
               </tr></thead>
@@ -91,7 +91,7 @@ export function UsageDialog({ open, onClose }: { open: boolean; onClose: () => v
                 <td className={cell}>{total.seconds ? `${Math.round(total.seconds)} s` : ''}</td><td className={cell}>{total.cost ? `$${total.cost.toFixed(4)}` : ''}</td>
               </tr></tfoot>
             </table>
-          </ScrollArea>
+          </Scroll>
         )}
         <p className="text-muted-foreground text-[11px] break-keep">{t('usageNote')}</p>
         {rows?.some((r) => r.plan) && <p className="flex flex-wrap items-center gap-x-2 rounded-lg border px-3 py-2 text-xs break-keep" id="plan-usage">{t('planUsageNote')} <ManageUsage /></p>}

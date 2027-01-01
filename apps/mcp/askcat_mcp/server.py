@@ -157,14 +157,10 @@ def _day(at) -> str:
 
 def chat_text(c: dict) -> str:
     lines = [f"# {c.get('title') or '(untitled)'}", f"id: {c['id']} · model: {c.get('model') or '?'}"]
-    # (what its Apps menu has on: each app and outside MCP server, Read only or All; an app with no level set: as its model's default)
-    levels, on = c.get('levels') or {}, []
-    word = {'read': 'read only', 'all': 'all'}
-    on += [f"{a} ({word.get(levels.get(a), 'as the model' + chr(39) + 's default')})" for a in c.get('apps') or []]
-    on += [f'{a} (read only, attached from)' for a in c.get('reads') or [] if a not in (c.get('apps') or [])]
-    on += [f"{s} (MCP server, {'all' if v == 'all' else 'read only'})" for s, v in (c.get('mcp') or {}).items()]
+    # (the outside MCP servers its Apps menu has on, each Read only or All; the person's apps have no switch: task 47)
+    on = [f"{s} ({'all' if v == 'all' else 'read only'})" for s, v in (c.get('mcp') or {}).items()]
     if on:
-        lines.append('apps on: ' + ', '.join(on))
+        lines.append('MCP servers on: ' + ', '.join(on))
     lines.append('')
     for t in c.get('turns', []):
         who = 'Person' if t.get('role') == 'user' else f"askcat ({t.get('model') or 'model'})" if t.get('role') == 'assistant' else t.get('role', '?')

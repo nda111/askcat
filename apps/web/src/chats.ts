@@ -3,9 +3,10 @@
 // and sent to the others once it's finished. Signed out (the hub says so): the account's chats leave this browser (Local.clear, through
 // the engine's forget()), with askcat's own copies: this browser's secret and its model.
 import { createSync, type Keep, type Kept, type Local } from '@corecat/client/sync'
+import { forgetRecentCommands } from '@corecat/ui/ask'
 import { useSyncExternalStore } from 'react'
 import { readsNow } from './memory'
-import { ask, readSummary, type Summary, dropFiles, endFiles, forgetRun, heldFiles, keepRun, keptChat, makeImage, nextOf, settleFiles, tempFiles, wantLine, runMode, type Ahead, type Doing, type Instead, type AppLevel, type Level, type Mode, type Msg, type Said, type Stop, type WebLook, type WebMode, type WorkLook } from './api'
+import { ask, readSummary, type Summary, type CutFile, type Reading, dropFiles, endFiles, forgetRun, heldFiles, keepRun, keptChat, makeImage, nextOf, settleFiles, tempFiles, wantLine, runMode, type Ahead, type Doing, type Instead, type Level, type Mode, type Msg, type Said, type AppStep, type Applied, type Stop, type WebLook, type WebMode, type WorkLook } from './api'
 import * as idb from './idb'
 import { address, backFrom, forgetTrail, idIn, onAddress } from './route'
 import { forgetPlace, forgetPlaces } from './places'
@@ -17,20 +18,29 @@ import { putAsk } from './asks'
 import { skillsNewChats } from './skills'
 import { modelsNow, suited } from './models'
 import { figuresIn, mended, retold } from './shows'
+import { shutTerminal } from './terminal'
 
 export type Turn = { role: Msg['role']; id: string; model?: string; error?: string; stopped?: boolean; /** stopped by the person's next message */ interrupted?: boolean; /** as the person saw it when it was stopped: the server's copy doesn't take its place */ seen?: boolean
   /** the model's limit reached in the middle of it; nothing came; so many messages before it were too many to be read; the question was cut short */
   /** what it did on the web, and the pages its numbers point to */
   web?: WebLook
+  /** what it asked of CSW Studio's apps (AppCalls.tsx reads it as it comes); that it said something was done and nothing was (the server's check) */
+  calls?: unknown; unverified?: boolean
   /** what it did in the chat's workspace */
   work?: WorkLook
   /** what the person was asked for it, and said; it's a plan (nothing done yet) */
   said?: Said[]; plan?: boolean
+  /** what the apps' tools did as steps, each undone at once (corecat 1.12.0) */
+  steps?: AppStep[]
+  /** (next-49) the small changes done at once, without a card: askcat's line of them; undone with `steps` */
+  applied?: Applied
   cut_off?: boolean; blank?: boolean; /** it never came: the server started again before it was answered */ lost?: boolean
   /** (while it's asked) what's answered before it */
-  waiting?: Ahead | null; unread?: number; clipped?: boolean; /** so many of the chat's first exchanges were read as a summary (summary.py); (while it's asked) it's being made */ summed?: number; summarising?: boolean; at: number; thought?: string; thought_ms?: number | null; files?: Attached[]; content: string; repeating?: boolean
+  waiting?: Ahead | null; unread?: number; clipped?: boolean; /** files attached in the chat given in part (too long to be read at once) */ cut_files?: CutFile[]; /** so many of the chat's first exchanges were read as a summary (summary.py); (while it's asked) it's being made */ summed?: number; summarising?: boolean; /** a long file being read in parts (while it's asked) */ reading?: Reading | null; at: number; thought?: string; thought_ms?: number | null; files?: Attached[]; content: string; repeating?: boolean
   /** words of the chat a question is about, put before it */
   quote?: string
+  /** a question from a command window: the question alone, as it was asked (`content` has what the window told the model before it) */
+  asked?: string
   /** a question that's a change to a picture: which, and what (an answer asked for again makes it again) */
   edit?: PictureChange
   /** charts and figures made for it as code, by their ids (shows.ts) */
@@ -71,13 +81,9 @@ export type Chat = {
   /** imported from another service: which, and its conversation there (and the path of its tree, for a branch); or asked from another
    *  app's page (ask.py): which, and what about */
   from?: Imported | AskedFrom
-  /** the other apps whose tools this chat may use (its Apps menu); and those something was attached from: their reading tools only */
-  apps?: string[]; reads?: string[]
-  /** what the person set an app of the chat's Apps menu to: Read only or All (one not set: as its model's default, `levelOf`) */
-  levels?: Record<string, AppLevel>
-  /** the outside MCP servers turned on in this chat (its Apps menu, a list of their own): each 'read' (its read-only tools) or 'all' (mcpout.py) */
+  /** the outside MCP servers turned on in this chat (the message box's MCP servers menu): each 'read' (its read-only tools) or 'all' (mcpout.py) */
   mcp?: McpOn
-  /** the account's skills turned on in this chat (its Skills menu): their names, or '*' for all (skills.py) */
+  /** the account's skills turned on in this chat (its Skills menu): their names, or '*' for all; '-<app>:<name>': an app's own turned off (skills.py) */
   skills?: string[]
 }
 export type Imported = { service: 'chatgpt' | 'claude' | string; id: string; branch?: string }
@@ -85,7 +91,7 @@ export type AskedFrom = { app: string; label?: string }
 export type McpOn = Record<string, 'read' | 'all'>
 type Data = Record<string, Chat>
 type Change =
-  | { k: 'chat'; id: string; title: string; model: string; at: number; think?: Level | false; web?: WebMode; mode?: Mode; work?: boolean; named?: true; from?: Imported | AskedFrom; apps?: string[]; reads?: string[]; levels?: Record<string, AppLevel>; skills?: string[]; mcp?: McpOn }
+  | { k: 'chat'; id: string; title: string; model: string; at: number; think?: Level | false; web?: WebMode; mode?: Mode; work?: boolean; named?: true; from?: Imported | AskedFrom; skills?: string[]; mcp?: McpOn }
   /** (the model's, through its tools) a summary of the chat, a note kept with it */
   | { k: 'about'; id: string; summary?: string; note?: { at: number; text: string } }
   /** a tool let do as it will in this chat (the server writes it, as the person says so), or no more */
@@ -107,12 +113,12 @@ type Change =
   | { k: 'place'; id: string; parent: string | null; rank: number }
   | { k: 'fav'; id: string; fav: boolean }
   | { k: 'trash'; id: string; at: number | null }
-type State = { chats: Chat[]; /** the temporary chat, once something's said in it: never among the others */ temp: Chat | null; /** the new chat's screen is a temporary one's */ tempNew: boolean; /** asked, before it's left */ leaving: boolean; open: string | null; /** the address's chat, not here yet (the account's chats are still coming) */ pending: string | null; busy: Record<string, Stop>; model: string; /** a new chat's */ webNew: WebMode; /** the next new chat's mode (null: the account's) */ modeNew: Mode | null; /** whether the next new chat has a workspace */ workNew: boolean; /** the apps the next new chat's tools come from (and only their reading tools), and what they're set to */ appsNew: string[]; readsNew: string[]; levelsNew: Record<string, AppLevel>; /** the outside MCP servers of the next new chat */ mcpNew: McpOn; /** the next new chat's skills (null: as the account's setting says) */ skillsNew: string[] | null; synced: boolean }
+type State = { chats: Chat[]; /** the temporary chat, once something's said in it: never among the others */ temp: Chat | null; /** the new chat's screen is a temporary one's */ tempNew: boolean; /** asked, before it's left */ leaving: boolean; open: string | null; /** the address's chat, not here yet (the account's chats are still coming) */ pending: string | null; busy: Record<string, Stop>; model: string; /** a new chat's */ webNew: WebMode; /** the next new chat's mode (null: the account's) */ modeNew: Mode | null; /** whether the next new chat has a workspace */ workNew: boolean; /** the outside MCP servers of the next new chat */ mcpNew: McpOn; /** the next new chat's skills (null: as the account's setting says) */ skillsNew: string[] | null; synced: boolean }
 
 const CHATS = 'askcat:chats', KEPT = 'askcat:sync', MODEL = 'askcat:model'
 
 let data: Data = {}
-let s: State = { chats: sorted(data), temp: null, tempNew: false, leaving: false, open: null, pending: idIn(), busy: {}, model: localStorage.getItem(MODEL) ?? '', webNew: 'auto', modeNew: null, workNew: false, appsNew: [], readsNew: [], levelsNew: {}, mcpNew: {}, skillsNew: null, synced: false }
+let s: State = { chats: sorted(data), temp: null, tempNew: false, leaving: false, open: null, pending: idIn(), busy: {}, model: localStorage.getItem(MODEL) ?? '', webNew: 'auto', modeNew: null, workNew: false, mcpNew: {}, skillsNew: null, synced: false }
 const told = new Set<() => void>()
 const has = (id: string) => !!data[id] && data[id]!.kind !== 'group' && !data[id]!.trashed
 // (a temporary chat has no address: it would say there was one, and a reload can't come back to it)
@@ -292,7 +298,7 @@ function changed() {
 function applyOne(c: Change, own = false) {
   if (c.k === 'chat') {
     const was = data[c.id], named = c.named || was?.named
-    data[c.id] = { ...(was ?? { turns: [] }), id: c.id, title: named ? c.title : was?.auto ?? c.title, ...(named && { named }), model: c.model, at: Math.max(c.at, data[c.id]?.at ?? 0), ...(c.think !== undefined && { think: c.think }), ...(c.web !== undefined && { web: c.web }), ...(c.mode !== undefined && { mode: c.mode }), ...(c.work !== undefined && { work: c.work }), ...((c.from ?? was?.from) && { from: c.from ?? was?.from }), ...(c.apps !== undefined && { apps: c.apps }), ...(c.reads !== undefined && { reads: c.reads }), ...(c.levels !== undefined && { levels: c.levels }), ...(c.skills !== undefined && { skills: c.skills }), ...(c.mcp !== undefined && { mcp: c.mcp }) }
+    data[c.id] = { ...(was ?? { turns: [] }), id: c.id, title: named ? c.title : was?.auto ?? c.title, ...(named && { named }), model: c.model, at: Math.max(c.at, data[c.id]?.at ?? 0), ...(c.think !== undefined && { think: c.think }), ...(c.web !== undefined && { web: c.web }), ...(c.mode !== undefined && { mode: c.mode }), ...(c.work !== undefined && { work: c.work }), ...((c.from ?? was?.from) && { from: c.from ?? was?.from }), ...(c.skills !== undefined && { skills: c.skills }), ...(c.mcp !== undefined && { mcp: c.mcp }) }
   }
   else if (c.k === 'about') { const was = data[c.id]; if (was) data[c.id] = { ...was, ...(c.summary && { summary: c.summary }), ...(c.note && { notes: [...(was.notes ?? []), c.note].slice(-50) }) } }
   else if (c.k === 'allow') { const was = data[c.id]; if (was) data[c.id] = { ...was, allowed: [...(was.allowed ?? []).filter((x) => x !== c.tool), ...(c.on ? [c.tool] : [])] } }
@@ -378,6 +384,7 @@ const local: Local<Data, Change> = {
     for (const k of Object.keys(localStorage)) if (k === MODEL || k.startsWith('askcat:secret:')) localStorage.removeItem(k)
     done.length = undone.length = 0
     sessionStorage.removeItem(RUNS); forgetPlaces(); forgetTrail()
+    forgetRecentCommands()  // (the command window's commands asked before: corecat 1.13's, in this browser)
     // (the address keeps the chat's id, only that: signed in again, it's opened)
     set({ chats: [], temp: null, tempNew: false, leaving: false, open: null, pending: s.pending ?? shownWas, busy: {}, model: '' })
     clearTimeout(saving)
@@ -406,7 +413,15 @@ export function setDefaultModel(model: string) {
   set({ model })
 }
 
-export const openChat = (id: string | null) => then(!leaves(id) || leaveTemp(), () => set({ open: id, pending: null }, true))
+/** (a terminal session shown (terminal.ts): back to the chats) */
+export const openChat = (id: string | null) => { shutTerminal(); then(!leaves(id) || leaveTemp(), () => set({ open: id, pending: null }, true)) }
+/** A chat just kept on the server (Continue in askcat, from the command window): opened once it has come by sync, as it comes a moment
+ *  after the server keeps it (the address alone would find it not here yet and say so) */
+export function openKept(id: string) {
+  const t0 = Date.now()
+  const look = () => { if (has(id)) openChat(id); else if (Date.now() - t0 < 20_000) setTimeout(look, 150); else toast(t('chatNotHere')) }
+  look()
+}
 /** A chat by its id, the temporary one too */
 export const chatOf = (id: string) => data[id]
 /** Whether it's the temporary one (told as that changes) */
@@ -467,6 +482,8 @@ export function purge(ids: string[]) {
 // ---- where the chats use files, told to the storage by the server, a moment after something of that changes here; and at first, for the ids that are old ones by now
 let settling = 0
 const usesFiles = (c: Change) => c.k === 'del' || c.k === 'cut' || c.k === 'uncut' || (c.k === 'chat' && !!c.named) || (c.k === 'turn' && !!(c.turn.files?.length || c.turn.work?.files.length))
+/** The files' state asked for again soon (an app's step undone or redone just now) */
+export const filesMoved = () => settleSoon(300)
 function settleSoon(wait = 3000) { clearTimeout(settling); settling = window.setTimeout(() => void inStep().then((ok) => (ok ? settleFiles().then(knownAs) : undefined)).catch(() => {}), wait) }
 export const setFav = (id: string, fav: boolean) => change({ k: 'fav', id, fav })
 
@@ -639,16 +656,6 @@ export function setMode(id: string | null, mode: Mode) {
   if (!c) return set({ modeNew: mode })
   change({ k: 'chat', id: c.id, title: c.title, model: c.model, at: c.at, mode }); tellRun(c.id)
 }
-/** The other apps whose tools a chat may use (none: the next new one). Off by default */
-export function setApps(id: string | null, apps: string[]) {
-  const c = id ? data[id] : undefined
-  if (c) change({ k: 'chat', id: c.id, title: c.title, model: c.model, at: c.at, apps: [...new Set(apps)].sort() }); else set({ appsNew: [...new Set(apps)].sort() })
-}
-/** An app of a chat (none: the next new one) set to Read only or All, kept with the chat */
-export function setLevel(id: string | null, app: string, level: AppLevel) {
-  const c = id ? data[id] : undefined, to = { ...(c ? c.levels : s.levelsNew), [app]: level }
-  if (c) change({ k: 'chat', id: c.id, title: c.title, model: c.model, at: c.at, levels: to }); else set({ levelsNew: to })
-}
 /** The outside MCP servers a chat has on (none: the next new one): {name: 'read' | 'all'}. Off by default */
 export function setMcp(id: string | null, mcp: McpOn) {
   const c = id ? data[id] : undefined, to = Object.fromEntries(Object.entries(mcp).sort(([a], [b]) => a.localeCompare(b)))
@@ -658,15 +665,8 @@ export function setMcp(id: string | null, mcp: McpOn) {
 const skillsForNew = () => s.skillsNew ?? (skillsNewChats() === 'all' ? ['*'] : [])
 /** The skills a chat has on (none: the next new one): names, or '*' for all */
 export function setSkills(id: string | null, skills: string[]) {
-  const c = id ? data[id] : undefined, to = skills.includes('*') ? ['*'] : [...new Set(skills)].sort()
+  const c = id ? data[id] : undefined, to = skills.includes('*') ? ['*', ...[...new Set(skills.filter((x) => x.startsWith('-')))].sort()] : [...new Set(skills)].sort()
   if (c) change({ k: 'chat', id: c.id, title: c.title, model: c.model, at: c.at, skills: to }); else set({ skillsNew: to })
-}
-/** Something attached from an app: that app's reading tools turned on for the chat (none: the next new one). The attaching itself is step 3's */
-export function readsFrom(id: string | null, app: string) {
-  const c = id ? data[id] : undefined
-  if (!c) { if (!s.appsNew.includes(app) && !s.readsNew.includes(app)) set({ readsNew: [...s.readsNew, app].sort() }); return }
-  if (c.apps?.includes(app) || c.reads?.includes(app)) return
-  change({ k: 'chat', id: c.id, title: c.title, model: c.model, at: c.at, reads: [...(c.reads ?? []), app].sort() })
 }
 /** Whether a chat has a workspace (none: the next new one) */
 export function setWork(id: string | null, work: boolean) {
@@ -696,7 +696,7 @@ const titleOf = (text: string) => { const line = text.trim().split('\n')[0] ?? '
 /** The numbers of an answer's pages out of its words (to a model asked later they point to nothing) */
 export const uncited = (text: string) => text.replace(/ ?\[\d{1,3}\]/g, '')
 const asMsg = (t: Turn): Msg => {
-  if (t.role === 'assistant') return { role: t.role, id: t.id, ...retold(t, t.web?.sources.length ? uncited(t.content) : t.content) }
+  if (t.role === 'assistant') return { role: t.role, id: t.id, ...retold(t, t.web?.sources.length ? uncited(t.content) : t.content), ...(t.web?.sources.length && { sources: t.web.sources.slice(0, 30).map(({ n, title, url }) => ({ n, title, url })) }) }
   const text = t.quote ? `${t.quote.split('\n').map((l) => `> ${l}`).join('\n')}\n\n${t.content}` : t.content
   if (t.role !== 'user') return { role: t.role, id: t.id, content: text }
   return t.files?.length ? { role: t.role, id: t.id, at: t.at, content: [{ type: 'text', text }, ...t.files.map((f) => ({ type: 'askcat_file' as const, node: f.node, ...(f.type.startsWith('image/') && { picture: true as const }) }))] } : { role: t.role, id: t.id, at: t.at, content: text }
@@ -718,12 +718,12 @@ function put(text: string, model: string, chatId: string | null, think: Level | 
   const now = Math.max(Date.now(), (chat?.turns.at(-1)?.at ?? 0) + 1) // (after all there is, sent however quickly)
   if (!chat && s.tempNew) temp = id
   if (id === temp) holdFiles(files.filter((f) => f.own).map((f) => f.node))
-  change({ k: 'chat', id, title: chat?.title ?? titleOf(text), model, at: now, think: chat ? levelOf(chat.think) : think, ...(!chat && s.webNew !== 'auto' && { web: s.webNew }), ...(!chat && { mode: s.modeNew ?? modelsNow().mode }), ...(!chat && s.workNew && id !== temp && { work: true }), ...(!chat && s.appsNew.length && { apps: s.appsNew }), ...(!chat && s.readsNew.length && { reads: s.readsNew }), ...(!chat && Object.keys(s.levelsNew).length && { levels: s.levelsNew }), ...(!chat && Object.keys(s.mcpNew).length && { mcp: s.mcpNew }), ...(!chat && skillsForNew().length && { skills: skillsForNew() }) })
+  change({ k: 'chat', id, title: chat?.title ?? titleOf(text), model, at: now, think: chat ? levelOf(chat.think) : think, ...(!chat && s.webNew !== 'auto' && { web: s.webNew }), ...(!chat && { mode: s.modeNew ?? modelsNow().mode }), ...(!chat && s.workNew && id !== temp && { work: true }), ...(!chat && Object.keys(s.mcpNew).length && { mcp: s.mcpNew }), ...(!chat && skillsForNew().length && { skills: skillsForNew() }) })
   if (!chat && id !== temp) change({ k: 'place', id, parent: null, rank: topRank(null) })
   change({ k: 'turn', chat: id, turn: { id: crypto.randomUUID(), role: 'user', content: text, at: now, ...(files.length && { files }), ...(quote && { quote }), ...(edit && { edit }) } })
   // (a new chat's own screen gets its id; a branch is another chat gone to)
-  // (the mode picked on the new chat's screen was this one's: the next starts with the account's)
-  set({ open: id, pending: null, tempNew: false, ...(!chat && { modeNew: null, workNew: false, appsNew: [], readsNew: [], levelsNew: {}, mcpNew: {}, skillsNew: null }) }, !!chat && s.open !== id)
+  // (the mode, the web search and the rest picked on the new chat's screen were this one's: the next starts with the account's)
+  set({ open: id, pending: null, tempNew: false, ...(!chat && { webNew: 'auto', modeNew: null, workNew: false, mcpNew: {}, skillsNew: null }) }, !!chat && s.open !== id)
   return id
 }
 /** A run over (another begun in the chat since, by a message that interrupted it: that one goes on) */
@@ -795,7 +795,7 @@ function answer(id: string, model: string, after?: Promise<void>, by?: string | 
 export function continueAnswer(chatId: string, turnId: string) {
   const chat = data[chatId], at = chat?.turns.findIndex((t) => t.id === turnId) ?? -1
   if (!chat || at < 1 || at !== chat.turns.length - 1 || s.busy[chatId]) return
-  const { cut_off: _, unread: _u, clipped: _c, summed: _s, blank: _b, lost: _l, followups: __, ...turn } = chat.turns[at]! as Turn & { followups?: unknown }
+  const { cut_off: _, unread: _u, clipped: _c, cut_files: _f, summed: _s, blank: _b, lost: _l, followups: __, ...turn } = chat.turns[at]! as Turn & { followups?: unknown }
   write(chatId, turn, chat.turns.slice(0, turn.content ? at + 1 : at).filter((t) => !t.error && (t.content || t.files?.length)).map(asMsg), undefined, undefined, turn.content)
 }
 // (answers being written, this tab's: reloaded meanwhile, they're followed again; the server writes on either way)
@@ -829,7 +829,7 @@ function write(id: string, turn: Turn, history: Msg[], again?: string, after?: P
   if (asTemp) { unlisten?.(); unlisten = undefined }
   if (again && !data[id]!.turns.some((t) => t.id === turn.id)) { applyOne({ k: 'turn', chat: id, turn }); changed() }
   // (a temporary chat: whether what's remembered is used, as its switch is when this is sent)
-  const may = { mode: data[id]!.mode ?? 'read', ...(data[id]!.work && !asTemp && { work: true }), ...(data[id]!.apps?.length && { apps: data[id]!.apps }), ...(data[id]!.reads?.length && { reads: data[id]!.reads }), ...(data[id]!.levels && Object.keys(data[id]!.levels!).length && { app_levels: data[id]!.levels }), ...(data[id]!.skills?.length && { skills: data[id]!.skills }), ...(data[id]!.mcp && Object.keys(data[id]!.mcp!).length && { mcp: data[id]!.mcp }), ...(asTemp && { allowed: data[id]!.allowed ?? [], memory: false }), ...(turn.instead && { instead: turn.instead }) }
+  const may = { mode: data[id]!.mode ?? 'read', ...(data[id]!.work && !asTemp && { work: true }), ...(data[id]!.skills?.length && { skills: data[id]!.skills }), ...(data[id]!.mcp && Object.keys(data[id]!.mcp!).length && { mcp: data[id]!.mcp }), ...(asTemp && { allowed: data[id]!.allowed ?? [], memory: false }), ...(turn.instead && { instead: turn.instead }) }
   if (asTemp) after = (after ?? Promise.resolve()).then(readsNow).then((on) => { may.memory = on })
   const run = ask(turn.model!, history, (r) => {
     // (followed again, and the server has let go of it: what it kept comes with the chats)
@@ -840,7 +840,7 @@ function write(id: string, turn: Turn, history: Msg[], again?: string, after?: P
     putAsk(id, run.run, r.ask, asTemp || undefined)
     if (r.files && r.files.length > held) { const more = r.files.slice(held).map((f) => f.node); held = r.files.length; if (id === temp) holdFiles(more) }
     const whole = before + r.text
-    last = { ...turn, content: whole, ...(r.waiting && { waiting: r.waiting }), ...(r.web && { web: r.done ? { ...r.web, steps: r.web.steps.filter((x) => x.state !== 'on') } : r.web }), ...(r.work && { work: r.work }), ...(r.done && r.said?.length && { said: r.said }), ...(r.done && r.plan && whole && { plan: true }), ...(r.lost && { lost: true }), ...(r.finish === 'length' && { cut_off: true }), ...(r.done && (!whole || r.blank) && !r.undrawn && !r.error && !r.lost && !r.finish?.match(/^(length|stopped|interrupted)$/) && { blank: true }), ...(r.unread && { unread: r.unread }), ...(r.clipped && { clipped: true }), ...(r.summed && { summed: r.summed }), ...(!r.done && r.summarising && { summarising: true }), ...(r.files?.length && { files: [...(turn.files ?? []), ...r.files] }), ...(r.figures?.length && { figures: [...(turn.figures ?? []), ...r.figures] }), ...(!r.done && r.doing?.length && { doing: r.doing }), ...(r.undrawn && { undrawn: r.undrawn }), ...(r.thought && { thought: r.thought, thought_ms: r.thoughtMs }), ...(r.tookMs && { took_ms: r.tookMs }), ...(r.by && { by: r.by }), ...(r.error && { error: r.error }), ...((r.finish === 'stopped' || r.finish === 'interrupted') && { stopped: true, seen: true }), ...(r.finish === 'interrupted' && { interrupted: true }), ...(r.finish === 'repeating' && { repeating: true }) }
+    last = { ...turn, content: whole, ...(r.waiting && { waiting: r.waiting }), ...(r.web && { web: r.done ? { ...r.web, steps: r.web.steps.filter((x) => x.state !== 'on') } : r.web }), ...(r.work && { work: r.work }), ...(r.done && r.said?.length && { said: r.said }), ...(r.steps?.length && { steps: r.steps }), ...(r.applied && { applied: r.applied }), ...(Array.isArray(r.calls) && r.calls.length && { calls: r.calls }), ...(r.done && r.unverified && { unverified: true }), ...(r.done && r.plan && whole && { plan: true }), ...(r.lost && { lost: true }), ...(r.finish === 'length' && { cut_off: true }), ...(r.done && (!whole || r.blank) && !r.undrawn && !r.error && !r.lost && !r.finish?.match(/^(length|stopped|interrupted)$/) && { blank: true }), ...(r.unread && { unread: r.unread }), ...(r.clipped && { clipped: true }), ...(r.cut_files?.length && { cut_files: r.cut_files }), ...(r.summed && { summed: r.summed }), ...(!r.done && r.summarising && { summarising: true }), ...(!r.done && r.reading && { reading: r.reading }), ...(r.files?.length && { files: [...(turn.files ?? []), ...r.files] }), ...(r.figures?.length && { figures: [...(turn.figures ?? []), ...r.figures] }), ...(!r.done && r.doing?.length && { doing: r.doing }), ...(r.undrawn && { undrawn: r.undrawn }), ...(r.thought && { thought: r.thought, thought_ms: r.thoughtMs }), ...(r.tookMs && { took_ms: r.tookMs }), ...(r.by && { by: r.by }), ...(r.error && { error: r.error }), ...((r.finish === 'stopped' || r.finish === 'interrupted') && { stopped: true, seen: true }), ...(r.finish === 'interrupted' && { interrupted: true }), ...(r.finish === 'repeating' && { repeating: true }) }
     applyOne({ k: 'turn', chat: id, turn: last }, true)
     changed()
   }, asTemp ? undefined : { chat: id, turn: { id: turn.id, at: turn.at } }, levelOf(data[id]!.think), again, after, before || undefined, { mode: data[id]!.web ?? 'auto', ...(before && turn.web && { kept: turn.web }) }, asTemp, may)
@@ -856,6 +856,6 @@ function write(id: string, turn: Turn, history: Msg[], again?: string, after?: P
     if (writing?.run === run.run) writing = null
     if (id === temp) forgetRun(run.run)
     // (a finished one the server put among the chats itself: its copy is the one, not this page's)
-    if (data[id] && !data[id]!.cut?.includes(turn.id) && !(kept && !last.stopped) && !(last.lost && !last.content)) tell({ k: 'turn', chat: id, turn: last })
+    if (data[id] && !data[id]!.cut?.includes(turn.id) && !(kept && !last.stopped) && !(last.lost && !last.content && !last.steps?.length)) tell({ k: 'turn', chat: id, turn: last })
   })
 }

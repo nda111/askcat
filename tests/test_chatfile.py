@@ -51,7 +51,7 @@ put({'k': 'trash', 'id': 'a1', 'at': 5}); was = row(n); say('a1', 9); ok('its ch
 delete('a1'); sweep(); ok('gone, not in the trash; its folder too', not row(n) and not row(folder) and not rec('a1')); ok("another chat's is there", row(other) and not store.in_trash(row(other)))
 F.write(core, uid, 'a1'); ok('not written again by a late answer', not W.folder_of(core, uid, 'chats', 'a1')); F.write(core, uid, 'temporary'); ok('nor of a chat the server has none of (a temporary one)', not W.folder_of(core, uid, 'chats', 'temporary'))
 # by the server's own tidy, after the chats' trash is emptied
-n = chat('a3'); put({'k': 'trash', 'id': 'a3', 'at': (time.time() - 31 * 86400) * 1000}); plugin._tidy(); ok("the server's tidy", not row(n) and 'a3' not in trash.chats_of(db, uid))
+n = chat('a3'); put({'k': 'trash', 'id': 'a3', 'at': (time.time() - 31 * 86400) * 1000}); db.run("update sync_ops set at = json_extract(body, '$.at') / 1000.0 where json_valid(body) and json_extract(body, '$.k') = 'trash' and json_extract(body, '$.at') > 0"); plugin._tidy(); ok("the server's tidy", not row(n) and 'a3' not in trash.chats_of(db, uid))
 n = chat('a4'); delete('a4'); c.post('/api/askcat/files/drop', json={'nodes': []}).raise_for_status(); ok('and as the page says a chat is deleted', not row(n))
 
 # ---------- a record only of a new file of askcat's own ----------
@@ -175,4 +175,9 @@ try: ok('half way through: as if never begun', F.drop(core, uid, ['z1']) == 0 an
 finally: store.purge = real
 ok('then it goes', F.drop(core, uid, ['z1']) == 1 and not row(n)); n = chat('z2'); delete('z2'); ok("made.drop still doesn't touch one", made.drop(core, uid, [n]) == [] and row(n))
 c.__exit__(None, None, None)
+md_ = F.text({'title': 'T', 'turns': [{'role': 'assistant', 'content': '답', 'at': 1, 'calls': [{'app': 'pdfcat', 'tool': 'pdfcat_annotate', 'kind': 'change', 'ok': False}], 'work': {'steps': [{'k': 'write_file', 'what': 'a.txt'}]}}]}, now=0)
+ok("task 57: chat.md names no tool by its raw name: the app and the kind, a workspace step in words", '- pdfcat · change · failed' in md_ and '- Wrote: `a.txt`' in md_ and 'write_file' not in md_ and 'annotate' not in md_, md_)
+md_ = F.text({'title': 'T', 'turns': [{'role': 'assistant', 'content': '답', 'at': 1, 'calls': [{'app': 'bibcat', 'tool': 'bibcat_find', 'kind': 'read', 'ok': True, 'n': 0, 'alen': 17, 'ahash': 'abcdef012345'}]}]}, now=0)
+ok("next-40-context: a call's alen and ahash never in chat.md", 'alen' not in md_ and 'ahash' not in md_ and 'abcdef012345' not in md_ and '- bibcat · read' in md_, md_)
+
 print(f'test_chatfile: {N[0]} checks passed')

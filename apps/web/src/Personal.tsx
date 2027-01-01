@@ -3,12 +3,12 @@
 import { Button } from '@corecat/ui/components/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@corecat/ui/components/dialog'
 import { Input } from '@corecat/ui/components/input'
-import { ScrollArea } from '@corecat/ui/components/scroll-area'
 import { UserRound } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { getProfile, putProfile, type Profile } from './api'
 import { t, type TextKey } from './i18n'
+import { Scroll, useDialogScroll } from './scrolls'
 
 const FIELDS: { key: keyof Profile; label: TextKey; long?: boolean; max: number; hint?: TextKey }[] = [
   { key: 'name', label: 'pName', max: 60 }, { key: 'job', label: 'pJob', max: 80 }, { key: 'about', label: 'pAbout', long: true, max: 1500 },
@@ -16,7 +16,7 @@ const FIELDS: { key: keyof Profile; label: TextKey; long?: boolean; max: number;
 ]
 
 export function PersonalDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [p, setP] = useState<Profile | null>(null), [busy, setBusy] = useState(false)
+  const [p, setP] = useState<Profile | null>(null), [busy, setBusy] = useState(false), { area, keys } = useDialogScroll()
   useEffect(() => { if (open) { setP(null); void getProfile().then(setP, (e: Error) => toast.error(e.message)) } }, [open])
   const save = async () => {
     if (!p) return
@@ -25,10 +25,10 @@ export function PersonalDialog({ open, onClose }: { open: boolean; onClose: () =
   }
   return (
     <Dialog open={open} onOpenChange={(now) => { if (!now) onClose() }}>
-      <DialogContent id="personal" aria-describedby={undefined} className="flex max-h-[90dvh] flex-col sm:max-w-lg">
+      <DialogContent id="personal" aria-describedby={undefined} onKeyDown={keys} className="flex max-h-[90dvh] flex-col sm:max-w-lg">
         <DialogHeader><DialogTitle className="flex items-center gap-2"><UserRound className="size-5" />{t('personalTitle')}</DialogTitle></DialogHeader>
         <p className="text-muted-foreground text-xs break-keep">{t('personalText')}</p>
-        <ScrollArea firm slim className="-mx-6 min-h-0 flex-1"><div className="grid gap-3 px-6 pb-1">
+        <Scroll ref={area} className="-mx-6 min-h-0 flex-1"><div className="grid gap-3 px-6 pb-1">
           {FIELDS.map((f) => (
             <label key={f.key} className="grid gap-1 text-xs"><span className="text-muted-foreground">{t(f.label)}</span>
               {f.long
@@ -37,7 +37,7 @@ export function PersonalDialog({ open, onClose }: { open: boolean; onClose: () =
                 : <Input id={`p-${f.key}`} maxLength={f.max} value={p?.[f.key] ?? ''} disabled={!p} onChange={(e) => setP((x) => ({ ...x, [f.key]: e.target.value }))} />}
             </label>
           ))}
-        </div></ScrollArea>
+        </div></Scroll>
         <DialogFooter><Button variant="ghost" onClick={onClose}>{t('cancel')}</Button><Button id="p-save" disabled={!p || busy} onClick={() => void save()}>{t('save')}</Button></DialogFooter>
       </DialogContent>
     </Dialog>

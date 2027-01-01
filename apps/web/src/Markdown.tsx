@@ -8,12 +8,12 @@ import type { Parent, Root, RootContent } from 'mdast'
 import { createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
-import { reads } from './md'
+import { dollars, reads } from './md'
 import { Figure } from './Figure'
 import type { Kind } from './figure/doc'
 import { FileChip } from './FileChip'
 import type { Attached } from './files'
-import { idIn, upToShown } from './shows'
+import { idIn, mendLinks, upToShown } from './shows'
 import { stillNow } from '@corecat/ui/motion'
 import { t } from './i18n'
 
@@ -45,6 +45,10 @@ function Block({ lang, meta, children }: { lang: string; meta?: string | null; c
   if (kind && id && figures.includes(id)) return <Figure kind={kind} code={text} id={id} onFailed={onFailed && ((why) => onFailed(id, why))} />
   return <Code draws={kind && !writing ? kind : undefined}>{children}</Code>
 }
+function FileLink({ node, children }: { node: string; children?: ReactNode }) {
+  const { files, model } = useContext(Shown), f = files.find((x) => x.node === node)
+  return f ? <FileChip f={f} model={model} /> : <>{children}</>
+}
 function Picture({ src, alt }: { src?: string; alt?: string }) {
   const { files, model } = useContext(Shown), node = src?.startsWith('askcat:') ? src.slice(7) : null, f = node ? files.find((x) => x.node === node) : undefined
   return f ? <FileChip f={f} big model={model} /> : node ? <>{alt}</> : null
@@ -52,7 +56,8 @@ function Picture({ src, alt }: { src?: string; alt?: string }) {
 
 const components: Components = {
   // (a number in an answer: the page it's from)
-  a: ({ href, children, ...p }) => ('data-cite' in p ? <a href={href} title={p.title} target="_blank" rel="noopener noreferrer" data-cite={String(p['data-cite'])} aria-label={`${t('source')} ${String(p['data-cite'])}: ${p.title ?? ''}`}
+  // (a file askcat made, linked by its id as `[name](askcat:<id>)`: its chip, as the line `![name](askcat:<id>)` is (next-44))
+  a: ({ href, children, ...p }) => (href?.startsWith('askcat:') ? <FileLink node={href.slice(7)}>{children}</FileLink> : 'data-cite' in p ? <a href={href} title={p.title} target="_blank" rel="noopener noreferrer" data-cite={String(p['data-cite'])} aria-label={`${t('source')} ${String(p['data-cite'])}: ${p.title ?? ''}`}
       className="bg-selected text-primary hover:bg-primary/20 focus-visible:ring-primary/60 mx-0.5 inline-block min-w-[1.35em] rounded-full px-1 text-center align-[0.15em] text-[0.7em] leading-[1.5] font-medium no-underline tabular-nums transition-colors outline-none focus-visible:ring-2">{children}</a> : /^https?:\/\//.test(href ?? '') ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary fades-underline rounded-xs outline-none">{children}</a> : <span>{children}</span>),
   strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
   code: ({ className, children }) => (className ? <code className={className}>{children}</code> : <code className="bg-muted rounded px-1 py-0.5 font-mono text-[0.9em]">{children}</code>),
@@ -118,7 +123,7 @@ function citing(sources: Cited) {
 }
 const Drawn = memo(function Drawn({ text, sources }: { text: string; sources?: Cited }) {
   const plugins = useMemo(() => (sources?.length ? [...reads, citing(sources)] : reads), [sources])
-  return <ReactMarkdown remarkPlugins={plugins} rehypePlugins={[[rehypeKatex, { throwOnError: false, errorColor: 'inherit', strict: false }]]} components={components} urlTransform={(u) => (u.startsWith('askcat:') ? u : defaultUrlTransform(u))} skipHtml>{maths(text)}</ReactMarkdown>
+  return <ReactMarkdown remarkPlugins={plugins} rehypePlugins={[[rehypeKatex, { throwOnError: false, errorColor: 'inherit', strict: false }]]} components={components} urlTransform={(u) => (u.startsWith('askcat:') ? u : defaultUrlTransform(u))} skipHtml>{dollars(maths(mendLinks(text)))}</ReactMarkdown>
 })
 
 /** What's been written so far, let out at a steady pace (faster the further behind): the whole at once once it's done */

@@ -63,6 +63,13 @@ for fact, words, ok in (('Works as a nurse in Leeds', "I'm a nurse in Leeds", Tr
 check('astronaut' not in memory.to_read('Summarize this:\n\nI am an astronaut and I love my job on the station, which I have had for years.') and 'pilot' not in memory.to_read('Fix this: "I am a pilot and a father."') and 'diver' not in memory.to_read('Translate: I am a diver.') and '치과' not in memory.to_read('아래 문장을 영어로 옮겨 줘. 저는 서울에서 치과를 운영합니다.')
       and 'vineyard' not in memory.to_read('Turn my notes into one sentence: run a small vineyard, two dogs.') and 'nurse' in memory.to_read("I'm a nurse in Leeds. Write me a poem."), 'what was put in to be worked on is not read')
 check(len(memory.to_read('a' * 3000 + '\n\nI knit.')) < 600, 'a long message: not what was put in it')
+S3 = '내 bibcat 라이브러리에 있는 논문들을 인용해서 parameter-efficient fine-tuning에 대한 related work 문단을 영어로 한 단락 써 줘. 인용은 (저자, 연도) 형식으로.'
+KANNADA = '나 요즘 칸나다어 쓰는 사람들이랑 얘기하는데, sari sari가 무슨 뜻이야?'
+for x in ('hi!', '고마워 ㅎㅎ', '네 좋아요', 'ok thanks', KANNADA, 'What does "sari sari" mean?', '몇 개 언어 할 줄 알아?', 'Which languages do you speak?', 'ಸರಿ ಸರಿ, ಹೇಗಿದ್ದೀರಾ?'):
+    check(memory.chatter(x), f'small talk: {x}')
+for x in ('저는 Zotero를 써요.', "I'm a nurse in Leeds", '부산에서 간호사로 일하고 있어요', 'I like green tea'):
+    check(not memory.chatter(x), f'not small talk: {x}')
+check(memory.asks_only(S3, '내 bibcat 라이브러리에 있는 논문들을 인용해서') and not memory.asks_only('나는 간호사인데 시 하나 써 줘', '나는 간호사인데') and not memory.asks_only('저는 Zotero를 써요.', '저는 Zotero를 써요'), 'a request with nothing of the person')
 KN = [{'id': 'a1', 'text': '테니스를 침', 'changed': 1}, {'id': 'a2', 'text': 'Lives in Oslo', 'changed': 1}]
 J = lambda *f: json.dumps({'facts': [dict(zip(('quote', 'kind', 'fact', 'replaces'), x)) for x in f]})
 for said, words, asked, want in (
@@ -82,6 +89,15 @@ for said, words, asked, want in (
         (J(('I do not eat fish', 'lasting taste or habit', 'Eats fish', 0)), 'I do not eat fish', '', []),
         (J(('I moved to Bergen', 'where they live', 'Lives in Bergen', 2)), 'I moved to Bergen', '', [('Lives in Bergen', 'a2')]),
         (J(('I knit', 'skill', '', 2)), 'I knit', '', []),                                                            # (one the message says nothing of)
+        # (task 55, 24 and "눈치": nothing of this server's apps, from a request alone, or from small talk; a tool of the person's own is kept)
+        (J(('내 bibcat 라이브러리에 있는 논문들을 인용해서', 'tools they use', 'bibcat 라이브러리 사용', 0)), memory.to_read(S3), '', []),
+        (J(('내 라이브러리에 있는 논문들을 인용해서', 'tools they use', '라이브러리의 논문을 인용함', 0)), memory.to_read(S3), '', []),
+        (J(('나 요즘 칸나다어 쓰는 사람들이랑 얘기하는데', 'lasting taste or habit', '칸나다어 쓰는 사람들과 얘기함', 0)), memory.to_read(KANNADA), '', []),
+        (J(('ನಾನು ಚೆನ್ನಾಗಿದ್ದೇನೆ', 'lasting taste or habit', 'ನಾನು ಚೆನ್ನಾಗಿದ್ದೇನೆ', 0)), 'ನಮಸ್ಕಾರ! ಹೇಗಿದ್ದೀರಾ? ನಾನು ಚೆನ್ನಾಗಿದ್ದೇನೆ, ಸರಿ ಸರಿ', '', []),
+        (J(('I use askcat every day', 'tools they use', 'Uses askcat every day', 0)), 'I use askcat every day', '', []),
+        (J(('AI한테 매일 물어봐', 'lasting taste or habit', 'AI한테 매일 물어봄', 0)), '나는 AI한테 매일 물어봐', '', []),
+        (J(('저는 Zotero를 써요', 'tools they use', 'Zotero를 씀', 0)), '저는 Zotero를 써요.', '', [('Zotero를 씀', None)]),
+        (J(('I work as an AI researcher', 'work or study', 'Works as an AI researcher', 0)), 'I work as an AI researcher. Any reading tips?', '', [('Works as an AI researcher', None)]),
         (J(('I knit', 'skill', 'Knits', 99)), 'I knit', '', [('Knits', None)]), ('no', 'I knit', '', []), ('{"facts": "x"}', 'I knit', '', []), ('{"facts": [3, {"quote": 1}]}', 'I knit', '', []), (None, 'I knit', '', [])):
     KN_ = [{'id': 'a1', 'text': '반말로 된 답을 원함', 'changed': 1}] if '존댓말' in words else KN
     check(memory.taken(said, words, KN_, asked) == want, f'taken: {words} → {memory.taken(said, words, KN, asked)}, not {want}')
@@ -263,6 +279,9 @@ t1 = ask('Remember that I live in Oslo')
 check(texts() == ['Lives in Oslo'] and got()['items'][0]['own'] and got()['items'][0]['chat'] == 'c1' and got()['items'][0]['turn'] == t1 and not JOBS, f'kept at once, by the tool, with where it came from; no quiet job for it ({got()})')
 check(db.one('select 1 from askcat_memory_read where chat = ? and asked = ?', 'c1', 1_700_000_000_000 + int(t1[1:])), 'and that question is not read again')
 check(tools_() >= {'remember'} and 'forget' not in tools_() and results()[0].startswith('Remembered.'), (tools_(), results()))
+# (hubcat's s7: "remember 도구를 사용했습니다" said to the person: what it says after is never the tool's name)
+sys_ = str(ASKED[-1]['messages'][0]['content'])
+check('never naming the tool' in results()[0] and 'never name the tool' in sys_ and 'say in a few words what you did' not in sys_, ('the tool\'s name kept out of what it says', results()[0]))
 check(notes(t1) == [[{'id': got()['items'][0]['id'], 'how': 'added', 'first': True}]] and 'Oslo' not in json.dumps(notes(t1)), f'the chat says so by its id, with none of its words ({notes(t1)})')
 calls(('remember', {'fact': 'Lives in Bergen', 'instead_of': 'Lives in Oslo'}))
 t2 = ask('Remember: I moved to Bergen. I live in Bergen now')
@@ -386,7 +405,7 @@ left_ = lambda: sorted(r['id'] for r in db.q("select id from askcat_memories whe
 with db.all_or_nothing(): went_ = memory.tidy_wishes(db.conn)
 check(went_ == 3 and left_() == ['t4', 't5', 't6', 't7', 't8', 't9'], f'gone: what its question shows was for one answer. Left: what the person kept, wishes for good, facts, and those whose question is gone or tells nothing ({went_}, {left_()})')
 with db.all_or_nothing(): check(memory.tidy_wishes(db.conn) == 0 and len(left_()) == 6, 'a second time: nothing')
-check(list(plugin.app.steps[-14:]) == [memory.tidy_wishes, plugin.workspace.SCHEMA, plugin.chatfile.SCHEMA, memory.IN_TEMP, plugin.importer.SCHEMA, plugin.chatgpt.SCHEMA, plugin.groups.SCHEMA, memory.CAME, plugin.summary.SCHEMA, plugin.agents.SCHEMA, plugin.apptools.SCHEMA, plugin.apptools.CHAT_TOOLS, plugin.skills.SCHEMA, plugin.mcpout.SCHEMA] and db.one("select steps from app_schema where app = 'askcat'")['steps'] == len(plugin.app.steps), 'once, as a step of the database')
+check(list(plugin.app.steps[-17:]) == [memory.tidy_wishes, plugin.workspace.SCHEMA, plugin.chatfile.SCHEMA, memory.IN_TEMP, plugin.importer.SCHEMA, plugin.chatgpt.SCHEMA, plugin.groups.SCHEMA, memory.CAME, plugin.summary.SCHEMA, plugin.agents.SCHEMA, plugin.apptools.SCHEMA, plugin.apptools.CHAT_TOOLS, plugin.skills.SCHEMA, plugin.mcpout.SCHEMA, plugin.terminal.SCHEMA, plugin._door.SCHEMA, plugin.parts.SCHEMA] and db.one("select steps from app_schema where app = 'askcat'")['steps'] == len(plugin.app.steps), 'once, as a step of the database')
 wipe()
 
 # ---------- a page, a file, the model's own words: never ----------

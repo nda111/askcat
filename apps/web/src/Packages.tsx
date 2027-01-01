@@ -1,6 +1,8 @@
 // The packages a workspace's programs use: on the card that asks about new ones (each new name apart from those allowed before, one that's a letter off a well-known one said to be, what comes along with them),
 // and in Settings, those the person has allowed, to look at and to let go of. Which are new is the server's to say (workspace.py).
 import { Button } from '@corecat/ui/components/button'
+import { Grows } from '@corecat/ui/components/grows'
+import { AnimatePresence, motion } from 'motion/react'
 import { PackagePlus, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
@@ -34,15 +36,16 @@ export function PackagesAsked({ of }: { of: AskedPackages }) {
 export function AllowedPackages() {
   const [names, setNames] = useState<{ name: string; at: number }[]>([]), [busy, setBusy] = useState(false)
   useEffect(() => { void listPackages().then((r) => setNames(r.packages), () => {}) }, [])
-  if (!names.length) return null
   const forget = (name?: string) => { setBusy(true); void forgetPackages(name).then((r) => setNames(r.packages), fail).finally(() => setBusy(false)) }
   return (
+    <Grows when={names.length > 0} gap={28}>
     <Section id="allowed-packages" icon={<PackagePlus />} title={t('pkgAllowed')} text={t('pkgAllowedText')}>
-      <ul className="flex flex-wrap gap-1.5">{names.map((p) => (
-        <li key={p.name} data-package={p.name} title={new Date(p.at * 1000).toLocaleDateString()} className="bg-card flex items-center gap-1 rounded-full border py-0.5 pr-1 pl-2.5 font-mono text-xs">{p.name}
-          <button type="button" disabled={busy} aria-label={t('pkgForget', { name: p.name })} title={t('pkgForget', { name: p.name })} onClick={() => forget(p.name)} className="text-muted-foreground hover:text-foreground grid size-5 place-items-center rounded-full"><X className="size-3" /></button></li>
-      ))}</ul>
+      <ul className="flex flex-wrap gap-1.5"><AnimatePresence initial={false}>{names.map((p) => (
+        <motion.li layout key={p.name} initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }} data-package={p.name} title={new Date(p.at * 1000).toLocaleDateString()} className="bg-card flex items-center gap-1 rounded-full border py-0.5 pr-1 pl-2.5 font-mono text-xs">{p.name}
+          <button type="button" disabled={busy} aria-label={t('pkgForget', { name: p.name })} title={t('pkgForget', { name: p.name })} onClick={() => forget(p.name)} className="text-muted-foreground hover:text-foreground grid size-5 place-items-center rounded-full"><X className="size-3" /></button></motion.li>
+      ))}</AnimatePresence></ul>
       <Button size="sm" variant="outline" id="packages-clear" className="self-start" disabled={busy} onClick={() => forget()}>{t('pkgForgetAll')}</Button>
     </Section>
+    </Grows>
   )
 }

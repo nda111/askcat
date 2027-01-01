@@ -23,8 +23,10 @@ class Fake:
     """`how`: 'ok'; 'slow' (says nothing for `slow` seconds, then answers); 'dies' (one piece of the answer, then the connection's cut); 'dies_first'
     (the answer's head, then cut, before a word); 'refuses' (Ollama's error, with a 500). `hold`: an event each answer waits for before its first word"""
 
-    def __init__(self, name: str, models=('gemma4:e4b',), port: int | None = None):
+    def __init__(self, name: str, models=('gemma4:e4b',), port: int | None = None, sizes=None, caps=None):
+        """`sizes`: {model: bytes} as /api/tags says them (else 1); `caps`: {model: capabilities} as /api/show says them (else completion, tools)"""
         self.name, self.models, self.how, self.slow, self.hold = name, list(models), 'ok', 5.0, None
+        self.sizes, self.caps = dict(sizes or {}), dict(caps or {})
         self.asked, self.now, self.most, self.bodies = 0, 0, 0, []
         self._mx = threading.Lock()
         self.port = port or free_port()
@@ -53,7 +55,7 @@ class Fake:
                 if self.path == '/api/version':
                     return self._json(200, {'version': '0.0.0-fake'})
                 if self.path == '/api/tags':
-                    return self._json(200, {'models': [{'name': m, 'size': 1} for m in fake.models]})
+                    return self._json(200, {'models': [{'name': m, 'size': fake.sizes.get(m, 1)} for m in fake.models]})
                 if self.path == '/v1/models':
                     return self._json(200, {'object': 'list', 'data': [{'id': m, 'object': 'model', 'owned_by': 'library'} for m in fake.models]})
                 self._json(404, {'error': 'not found'})
@@ -61,7 +63,7 @@ class Fake:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
                 if self.path == '/api/show':
-                    return self._json(200, {'capabilities': ['completion', 'tools'], 'model_info': {'fake.context_length': 32768}} if body.get('model') in fake.models else {})
+                    return self._json(200, {'capabilities': fake.caps.get(body.get('model'), ['completion', 'tools']), 'model_info': {'fake.context_length': 32768}} if body.get('model') in fake.models else {})
                 if self.path != '/api/chat':
                     return self._json(404, {'error': 'not found'})
                 with fake._mx:

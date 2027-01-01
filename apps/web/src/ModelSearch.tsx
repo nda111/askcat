@@ -1,6 +1,7 @@
 // Getting a model (Server settings): one box, looking in every source at the same time (Ollama's library, Hugging Face); the first to
 // answer is shown at once, the others' come in after, never moving the row pressed or pointed at. Nothing typed: the most popular ones.
-// Each row says where it's from, and links to its page there.
+// Each row says where it's from, and links to its page there; and, before it's opened, the best any of its variants does here (asked
+// for after the rows are shown): one with nothing that runs here, or nothing to get, says so and doesn't open.
 import { Button } from '@corecat/ui/components/button'
 import { Input } from '@corecat/ui/components/input'
 import { ScrollArea } from '@corecat/ui/components/scroll-area'
@@ -10,7 +11,7 @@ import { ArrowLeft, Download, ExternalLink } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { popularModels, searchLibrary, startPull, variantsOf, type AdminView, type Found, type Variant, type Where } from './api'
+import { bestOf, popularModels, searchLibrary, startPull, variantsOf, type AdminView, type Best, type Found, type Variant, type Where } from './api'
 import { bytes, currentLang, t } from './i18n'
 
 const SOURCES: Record<Where, { name: 'sourceOllama' | 'sourceHf'; count: 'pullsN' | 'downloadsN'; page: (id: string) => string; pulled: (id: string) => string }> = {
@@ -46,6 +47,15 @@ type Looked = { q: string; rows: Found[]; waits: Where[]; failed: Where[] }
 export function ModelSearch({ memory, have, onGot, onBack }: { memory: AdminView['memory']; have: Set<string>; onGot: () => void; onBack: () => void }) {
   const [text, setText] = useState(''), [got, setGot] = useState<Looked | null>(null), [popular, setPopular] = useState<Found[]>([]), [slow, setSlow] = useState(false)
   const asked = useRef(0), list = useRef<HTMLUListElement>(null), q = text.trim()
+  /** Found models' best fits, by keyOf (kept while the search is open: they don't change with what's typed) */
+  const [bests, setBests] = useState<Record<string, Best>>({}), askedBest = useRef(new Set<string>())
+  const askBest = (where: Where, found: Found[]) => {
+    const ids = found.map((f) => f.id).filter((id) => !askedBest.current.has(`${where} ${id}`)).slice(0, 20)
+    if (!ids.length) return
+    for (const id of ids) askedBest.current.add(`${where} ${id}`)
+    void bestOf(where, ids).then((got) => setBests((was) => ({ ...was, ...Object.fromEntries(Object.entries(got).map(([id, b]) => [`${where} ${id}`, b])) })),
+      () => { for (const id of ids) askedBest.current.delete(`${where} ${id}`) })
+  }
   useEffect(() => { let here = true; void popularModels().then((x) => { if (here) setPopular(x) }, () => {}); return () => { here = false } }, [])
   /** The last row that's pointed at, has the focus, or is open: those up to it stay where they are */
   const held = () => {
@@ -59,6 +69,7 @@ export function ModelSearch({ memory, have, onGot, onBack }: { memory: AdminView
     for (const where of WHERE) {
       const came = (found: Found[] | null) => {
         if (mine !== asked.current) return // (asked for something else since)
+        if (found?.length) askBest(where, found)
         const keep = first ? -1 : held(), begins = first
         first = false
         setGot((was) => {
@@ -102,9 +113,9 @@ export function ModelSearch({ memory, have, onGot, onBack }: { memory: AdminView
           {(shown === 'found' || shown === 'popular') && (
             <motion.div key={shown} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, pointerEvents: 'none' }} transition={transitions.base} className="absolute inset-0 flex flex-col gap-1.5">
               {shown === 'popular' && <h4 className="text-muted-foreground text-xs font-medium" id="popular">{t('popularModels')}</h4>}
-              <ScrollArea firm slim className="max-h-full min-h-0 rounded-lg border">
+              <ScrollArea slim className="max-h-full min-h-0 rounded-lg border">
                 <ul ref={shown === 'found' ? list : undefined} className="flex flex-col divide-y" id={shown === 'found' ? 'library-found' : 'library-popular'}>
-                  {(shown === 'found' ? got!.rows : popular).map((f) => <Row key={keyOf(f)} f={f} have={have} onGot={onGot} />)}
+                  {(shown === 'found' ? got!.rows : popular).map((f) => <Row key={keyOf(f)} f={f} best={f.best ?? bests[keyOf(f)]} have={have} onGot={onGot} />)}
                 </ul>
               </ScrollArea>
             </motion.div>
@@ -117,30 +128,34 @@ export function ModelSearch({ memory, have, onGot, onBack }: { memory: AdminView
 }
 
 const compact = (n: number) => new Intl.NumberFormat(currentLang(), { notation: 'compact', maximumFractionDigits: 1 }).format(n)
-const fitText = (fit: Variant['fit'] | undefined) => (fit === 'gpu' ? t('fitsGpu') : fit === 'ram' ? t('fitsRam') : fit === 'no' ? t('fitsNo') : '')
-const fitColour = (fit: Variant['fit'] | undefined) => (fit === 'no' ? 'text-destructive' : fit === 'gpu' ? 'text-primary' : 'text-muted-foreground')
+const fitText = (fit: Best | undefined) => (fit === 'gpu' ? t('fitsGpu') : fit === 'ram' ? t('fitsRam') : fit === 'no' ? t('fitsNo') : fit === 'none' ? t('nothingToGet') : '')
+const fitColour = (fit: Best | undefined) => (fit === 'no' || fit === 'none' ? 'text-destructive' : fit === 'gpu' ? 'text-primary' : 'text-muted-foreground')
 
-function Row({ f, have, onGot }: { f: Found; have: Set<string>; onGot: () => void }) {
+function Row({ f, best, have, onGot }: { f: Found; best: Best | undefined; have: Set<string>; onGot: () => void }) {
   const [open, setOpen] = useState(false), [variants, setVariants] = useState<Variant[] | null>(null)
+  /** Nothing of it runs here, or there's nothing to get: it doesn't open (its page on the source still does) */
+  const shut = best === 'no' || best === 'none', fitShown = best ?? f.fit
   const of = SOURCES[f.source], from = t(of.name), begins = of.pulled(f.id).toLowerCase()
   const show = async () => {
     if (open) { setOpen(false); return }
+    if (shut) return
     setOpen(true)
     if (!variants) try { setVariants(await variantsOf(f.source, f.id)) } catch (e) { toast.error((e as Error).message); setOpen(false) }
   }
   const got = (pull: string) => have.has(pull) || have.has(`${pull}:latest`) || (pull.endsWith(':latest') && have.has(pull.slice(0, -7)))
   const any = [...have].some((x) => x.toLowerCase().startsWith(begins))
   return (
-    <motion.li layout="position" data-found={f.id} data-from={f.source} data-open={open || undefined} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ ...transitions.base, layout: transitions.move }}>
+    <motion.li layout="position" data-found={f.id} data-from={f.source} data-open={open || undefined} data-best={best} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ ...transitions.base, layout: transitions.move }}>
       <div className="group/found hover:bg-selected/50 flex items-start gap-1 pr-2 transition-colors">
         {f.rank && <span className="text-muted-foreground w-7 shrink-0 pt-2 pl-3 text-sm tabular-nums" data-rank="">{f.rank}</span>}
-        <button type="button" aria-expanded={open} className="grid min-w-0 flex-1 gap-0.5 px-3 py-2 text-left" onClick={() => void show()}>
+        <button type="button" aria-expanded={shut && !open ? undefined : open} aria-disabled={shut && !open ? true : undefined} title={shut && !open ? fitText(best) : undefined}
+          className="grid min-w-0 flex-1 gap-0.5 px-3 py-2 text-left aria-disabled:cursor-not-allowed" onClick={() => void show()}>
           <span className="text-sm font-medium [overflow-wrap:anywhere]">{f.name}{any && <span className="text-primary ml-2 text-xs font-medium" data-have="">{t('downloaded')}</span>}</span>
           {f.description && <span className="text-muted-foreground line-clamp-2 text-xs">{f.description}</span>}
           <span className="text-muted-foreground flex flex-wrap gap-x-2 text-xs tabular-nums">
             {f.downloads != null && <span data-count="">{t(of.count, { n: compact(f.downloads) })}</span>}
             {!!f.size && <span data-size="">{bytes(f.size)}</span>}
-            {f.fit && <span className={fitColour(f.fit)} data-fit={f.fit}>{fitText(f.fit)}</span>}
+            {fitShown && <span className={fitColour(fitShown)} data-fit={fitShown}>{fitText(fitShown)}</span>}
             {f.license && <span>{f.license}</span>}
             {f.gated && <span>{t('gated')}</span>}
           </span>

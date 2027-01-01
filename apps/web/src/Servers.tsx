@@ -3,6 +3,7 @@
 // and why, and how many requests each has under way, looked at again every few seconds while it's open. The server checks every one of these itself.
 import { Button } from '@corecat/ui/components/button'
 import { Checkbox } from '@corecat/ui/components/checkbox'
+import { Grows } from '@corecat/ui/components/grows'
 import { confirm } from '@corecat/ui/components/confirm'
 import { Input } from '@corecat/ui/components/input'
 import { Select } from '@corecat/ui/components/select'
@@ -13,7 +14,7 @@ import type { AdminView } from './api'
 import { addMyGroup, addServerGroup, addSource, dropMyGroup, dropServerGroup, myGroups, nameFor, removeSource, serverGroups, setSourceKind, type Group, type MemberState, type SourceKind } from './groups'
 import { currentLang, t, type TextKey } from './i18n'
 import { refreshModels, useModels } from './models'
-import { Section } from './Settings'
+import { More, Section } from './Settings'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 const WHY: Record<string, TextKey> = { unreachable: 'whyUnreachable', timeout: 'whyTimeout', no_room: 'whyNoRoom', key: 'whyKey', rate_limit: 'whyRateLimit', broke: 'whyBroke', failed: 'whyFailed' }
@@ -105,7 +106,7 @@ export function OtherServers({ sources, onChange }: { sources: Source[]; onChang
   return (
     <>
       <Section id="other-servers" icon={<Network />} title={t('otherServers')} text={t('otherServersText')}>
-        {others.length > 0 && (
+        <Grows when={others.length > 0}>
           <ul className="flex flex-col divide-y rounded-lg border">
             {others.map((s) => (
               <li key={s.id} className="flex flex-wrap items-center gap-2 px-3 py-2" data-source={s.name}>
@@ -120,7 +121,7 @@ export function OtherServers({ sources, onChange }: { sources: Source[]; onChang
               </li>
             ))}
           </ul>
-        )}
+        </Grows>
         <div className="grid gap-2 rounded-lg border p-3 sm:grid-cols-[1fr_2fr_auto]" id="add-server">
           <Input value={name} onChange={(e) => setName(e.target.value.toLowerCase())} placeholder={t('serverName')} aria-label={t('serverName')} className="h-8" maxLength={24} />
           <Input value={base} onChange={(e) => setBase(e.target.value)} placeholder="http://192.168.0.20:11434" aria-label={t('serverAddress')} className="h-8 font-mono text-xs" />
@@ -128,7 +129,7 @@ export function OtherServers({ sources, onChange }: { sources: Source[]; onChang
           <Button size="sm" className="justify-self-end sm:col-span-3" disabled={busy || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(name.trim()) || !/^https?:\/\/[^/\s]+/.test(base.trim())} onClick={() => void add()}><Plus />{t('addServer')}</Button>
         </div>
       </Section>
-      {(sources.length > 1 || !!gs?.groups.length) && (
+      <Grows when={sources.length > 1 || !!gs?.groups.length} gap={28}>
         <Section id="server-groups" icon={<Layers />} title={t('groupsTitle')} text={t('groupsText')}>
           {offers.map((o) => (
             <div key={o.servers.join()} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-sm" data-offer={o.model}>
@@ -139,24 +140,24 @@ export function OtherServers({ sources, onChange }: { sources: Source[]; onChang
           {!!gs?.groups.length && <ul className="flex flex-col divide-y rounded-lg border">{gs.groups.map((g) => <GroupRow key={g.id} g={g} onDrop={() => void dropServerGroup(g.id).then(changed, fail)} />)}</ul>}
           <NewGroup choices={sources.map((s) => ({ name: s.name, kind: kindOf(s) }))} onMake={(n, ms) => addServerGroup(n, ms).then(changed)} />
         </Section>
-      )}
+      </Grows>
     </>
   )
 }
 
-/** Settings, under the person's keys: groups of their own providers (none suggested: each may cost them) */
+/** Settings, under the person's keys (folded): groups of their own providers (none suggested: each may cost them) */
 export function MyGroups() {
   const m = useModels(), [gs, again] = useGroups(myGroups), [making, setMaking] = useState(false)
   if (m.providers.length < 2 && !gs?.groups.length) return null
   const changed = () => { again(); void refreshModels() }
   return (
-    <div className="grid gap-2" id="my-groups">
-      <p className="flex items-center gap-2 text-sm font-medium"><Layers className="size-4" />{t('groupsTitle')}</p>
-      <p className="text-muted-foreground text-xs break-keep">{t('myGroupsText')}</p>
-      {!!gs?.groups.length && <ul className="flex flex-col divide-y rounded-lg border">{gs.groups.map((g) => <GroupRow key={g.id} g={g} onDrop={() => void dropMyGroup(g.id).then(changed, fail)} />)}</ul>}
-      {making
-        ? <NewGroup choices={m.providers.map((p) => ({ name: p.name, kind: p.kind }))} onMake={(n, ms) => addMyGroup(n, ms).then(() => { setMaking(false); changed() })} />
-        : <Button variant="outline" size="sm" className="self-start" id="my-group-new" onClick={() => setMaking(true)}><Plus />{t('groupNew')}</Button>}
-    </div>
+    <More id="my-groups-open" label={t('myGroupsTitle')}>
+      <div className="grid gap-2" id="my-groups">
+        <p className="text-muted-foreground text-xs break-keep">{t('myGroupsText')}</p>
+        {!!gs?.groups.length && <ul className="flex flex-col divide-y rounded-lg border">{gs.groups.map((g) => <GroupRow key={g.id} g={g} onDrop={() => void dropMyGroup(g.id).then(changed, fail)} />)}</ul>}
+        <Grows when={making} gap={8}><NewGroup choices={m.providers.map((p) => ({ name: p.name, kind: p.kind }))} onMake={(n, ms) => addMyGroup(n, ms).then(() => { setMaking(false); changed() })} /></Grows>
+        <Grows when={!making} gap={8}><Button variant="outline" size="sm" className="justify-self-start" id="my-group-new" onClick={() => setMaking(true)}><Plus />{t('groupNew')}</Button></Grows>
+      </div>
+    </More>
   )
 }

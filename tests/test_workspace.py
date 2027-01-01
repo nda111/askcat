@@ -200,7 +200,7 @@ from askcat_server import chatfile
 def chat_file(cid): chatfile.write_due(core, time.time() + chatfile.QUIET + 1); return files_at('chats', cid).get('chat.md', b'').decode()  # (as if it had been quiet for a while)
 def files_at(*names): f = W.folder_of(core, uid, *names); return {p: b''.join(store.read(store.object_of(space('x').who, n['id']))) for p, n in W.files_in(db, f).items()}
 text = till('the file', lambda: 'And milk' in chat_file('t1') and chat_file('t1').count('**askcat**') == 2 and chat_file('t1'))
-ok('a chat to read', text.startswith('<!-- Written by askcat at 2') and '# A new name' in text and '**You**' in text and 'do it' in text and '- rename chat: `A new name`' in text and text.rstrip().endswith('done'), text)
+ok('a chat to read', text.startswith('<!-- Written by askcat at 2') and '# A new name' in text and '**You**' in text and 'do it' in text and '- Named the chat: `A new name`\n- Kept a summary: `About cats.`\n- Kept a note: `They like tea.`\n- Kept a note: `And milk.`' in text and 'rename chat' not in text and text.rstrip().endswith('done'), text)
 d = store.trashed(space('x').who); till('one for an ordinary chat', lambda: chat_file('w2')); ok('in its place', [x['name'] for x in store.path(W.files_in(db, W.folder_of(core, uid, 'chats', 't1'))['chat.md'])][1:4] == ['t1', 'chats', 'askcat'])
 
 # ---------- what's attached is there ----------
@@ -211,7 +211,10 @@ over(ask('at', [('write_file', {'path': 'data.csv', 'content': 'changed'})])); o
 other = store.ingest(uid2, 'askcat', b'not yours', 'x.txt'); over(ask('at', [], files=[other['id']])); ok("not another account's", files('at') == {'data.csv': b'changed'}, files('at'))
 
 # ---------- after a tool: the question again, in its language; not after a no ----------
-over(ask('at', [('list_files', {})], words='파일 보여 줘')); ok('reminded, in Korean, apart from what the tool gave', '부탁받은 일: "파일 보여 줘"' in notes()[-1] and '한국어로' in notes()[-1] and 'askcat' not in bare()[-1], (bare(), notes()))
+over(ask('at', [('list_files', {})], words='파일 보여 줘'))
+# (askcat's notes come after the tool's result, in messages of their own: the question again among them, with the reply's language)
+ms_ = ASKED[-1]['messages']; t_ = max(i for i, m in enumerate(ms_) if m['role'] == 'tool'); after_ = [m['content'] for m in ms_[t_ + 1:] if m['role'] == 'system']
+ok('reminded, in Korean, apart from what the tool gave', any('부탁받은 일: "파일 보여 줘"' in x and '한국어로' in x for x in after_) and 'askcat' not in bare()[-1] and '부탁받은 일' not in bare()[-1], (bare(), after_))
 rid = ask('at', [('write_file', {'path': 'z', 'content': ''})], 'ask', words='파일 써 줘'); says(rid, 'no'); over(rid); ok('not after a no', not notes() and '부탁받은 일' not in told()[-1] and '허용하지 않' in told()[-1], told())
 
 # ---------- the admin's part ----------

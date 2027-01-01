@@ -18,18 +18,20 @@ const fetchUrl = (node: string) => storage.url(node, { download: true }).then((u
 const openDbcat = () => void appOrigin('dbcat').then((u) => window.open(u, '_blank', 'noopener'))
 
 /** One chat, to read, on this computer */
-export async function downloadChat(id: string, title: string) {
+export async function downloadChat(id: string, title: string, group = false) {
   try {
-    const { blob, name } = await chatExport(id, title)
+    const { blob, name } = await chatExport(id, title, group)
     const a = document.createElement('a'), url = URL.createObjectURL(blob)
     a.href = url; a.download = name; document.body.append(a); a.click(); a.remove()
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
   } catch { toast.error(t('didFail')) }
 }
+/** Whether a chat comes as a zip (Markdown with its files beside it): it has files. Said in the menu, so the .zip isn't a surprise */
+export const comesZipped = (c: { turns: { files?: unknown[]; work?: { files?: unknown[] } }[] }) => c.turns.some((x) => !!x.files?.length || !!x.work?.files?.length)
 /** One chat, to read, in a folder of My files the person picks */
-export async function saveChat(id: string, title: string) {
+export async function saveChat(id: string, title: string, group = false) {
   try {
-    const { blob, name } = await chatExport(id, title)
+    const { blob, name } = await chatExport(id, title, group)
     await saveNewToDbcat(blob, name)
   } catch { toast.error(t('didFail')) }
 }
@@ -46,7 +48,7 @@ export function ExportSection() {
   const go = () => { setAsking(true); void startExport(memories).then(setJob, (e: Error) => toast.error(e.message)).finally(() => setAsking(false)) }
   const part = job && job.chats ? job.done / job.chats : 0
   return (
-    <Section id="export-chats" icon={<Archive />} title={t('exportTitle')} text={t('exportText')}>
+    <Section id="export-chats" icon={<Archive />} title={t('exportTitle')} text={t('exportText')} more={t('exportMore')}>
       <label className="flex items-start gap-2 text-sm"><Checkbox id="export-memories" className="mt-0.5" checked={memories} disabled={going} onCheckedChange={(on) => setMemories(on === true)} />
         <span>{t('exportMemories')}</span></label>
       <div className="flex flex-wrap gap-2">
@@ -54,7 +56,7 @@ export function ExportSection() {
       </div>
       <AnimatePresence initial={false}>
         {going && (
-          <motion.div key="going" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} className="flex items-center gap-3" id="export-going">
+          <motion.div key="going" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} className="overflow-hidden flex items-center gap-3" id="export-going">
             <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(part * 100)} aria-label={t('exportWriting')} className="bg-muted h-1.5 flex-1 overflow-hidden rounded-full">
               <div className="bg-primary h-full rounded-full transition-[width] duration-300" style={{ width: `${Math.round(part * 100)}%` }} />
             </div>
@@ -63,7 +65,7 @@ export function ExportSection() {
           </motion.div>
         )}
         {!going && job && (
-          <motion.div key={`${job.state} ${job.at}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={transitions.base} id="export-result" data-state={job.state} className="flex flex-col gap-2 text-xs break-keep">
+          <motion.div key={`${job.state} ${job.at}`} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={transitions.base} id="export-result" data-state={job.state} className="overflow-hidden flex flex-col gap-2 text-xs break-keep">
             {job.state === 'failed' && <p className="text-destructive" role="alert">{t('exportFailed', { why: job.error ?? '' })}</p>}
             {job.state === 'stopped' && <p>{t('exportStopped')}</p>}
             {job.state === 'done' && job.node && <>

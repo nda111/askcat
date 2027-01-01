@@ -4,7 +4,7 @@ Three programs reach your askcat server from outside the browser. None of them k
 
 | | What it is | Made of |
 |---|---|---|
-| `askcat` | the terminal app: chats, models, files | `apps/cli` (Rust, one file per OS) |
+| `askcat` | the terminal launcher: signs in, then starts OpenCode on your askcat models with askcat-mcp | `apps/cli` (Rust, one file per OS) |
 | `askcat code` | OpenCode, Claude Code or Codex, with askcat-mcp | the same file |
 | `askcat-mcp` | an MCP server over askcat, for any MCP client | `apps/mcp` (Python) |
 
@@ -58,24 +58,82 @@ A chat written from the terminal is yours to write with any token; what the scop
 token, a tool that would change something isn't run, and the model is told why. askcat-mcp lists to a client only the tools its token
 may use, each marked as MCP says (`readOnlyHint`, `destructiveHint`), so the client asks you before one that changes something.
 
+Some changes show a plan you can narrow in askcat web (rows to untick, a name to type). Through askcat-mcp the first call does nothing:
+it answers with the plan in plain words, every row numbered, for the client to show you. Your reply ("1,3", "2-5", "all", "none", and
+"label: value" for a field) goes back with the second call in its `askcat_answer` argument, and only what you kept is done. A reply askcat
+can't read is refused, saying what to type; "none" does nothing. Such tools list `askcat_answer` beside their own arguments.
+askcat can't tell whether you typed that reply or the client wrote it by itself: the token's scopes are what hold a client back, so give
+Change (and Can't be undone) only to a client you trust to ask you first.
+
+What no token may do, whatever its scopes: approve a card askcat shows in a chat (only you can, in askcat web, in a browser of yours;
+a chat asked from the terminal that needs your approval waits there, and `askcat ask` says so and ends; a temporary chat asked with a
+token gets a no at once, as no browser has it), change a chat's mode or the tools allowed in it, or the mode new chats start with
+(a token may ask its own questions in a stricter mode only), or manage your account: providers and their keys, your ChatGPT sign-in,
+MCP servers, your profile, which models draw, see and hear, groups, imports and exports, the workspace's undo, tokens, memory, skills
+and packages; delete a chat or its turns for good (it may put a chat in the trash), save or delete copies of your chats, or use the
+server's own file, share and link routes of askcat (it reads them), or put a chat in the trash as of another time than now. Its sync
+changes are only chat, place, turn and trash, as strict JSON (no NaN or Infinity); in a chat of the person's it only adds a turn (no renaming,
+moving, trash, workspace, MCP servers, skills or model, no turn written over); in a chat it made, as it will, placed at the top of the list
+or in a group a token made, never in the person's groups. A token's question in a chat goes in the strictest of the mode it asks for,
+the chat's own and the one new chats start with (where none is the strictest, Ask each time), also when its temporary chat is kept in
+one of the person's chats. A token reads your providers, ChatGPT sign-in and MCP servers without their
+sealed keys (it has the keys it was given).
+
 ## `askcat`
 
 ```
-askcat                         a new chat
-askcat chat [-m MODEL] [-f FILE]…
-askcat ask [-m MODEL] [-f FILE]… QUESTION   (QUESTION "-" reads stdin)
-askcat chats [WORDS…]          newest first; with words, the chats that have them all
-askcat open CHAT_ID            a chat printed, then go on with it
+askcat [OPENCODE ARGS…]        OpenCode on your askcat models, with askcat-mcp (as `askcat code --with opencode`)
+askcat -c, --continue          OpenCode's last session, continued (OpenCode's own --continue)
+askcat -r, --resume SESSION    an OpenCode session by its id (made OpenCode's --session SESSION)
+askcat -m, --model MODEL       the askcat model OpenCode starts on
+askcat run [-c | -s SESSION] MESSAGE…   one message, the answer printed (OpenCode's own run)
+askcat --web [--port 8096] [DIR]        OpenCode's web screen (as `askcat code --with opencode --web`)
+askcat ask [-m MODEL] [--temp] QUESTION…  one question to askcat itself, the answer printed as it's written
+askcat --no-sync               this run's OpenCode sessions not sent to askcat web (askcat code --sync off: never)
 askcat models | model MODEL    the models; the default
 askcat whoami | logout
 ```
 
-In a chat: `/model [MODEL]`, `/attach FILE`, `/new`, `/chats [WORDS]`, `/open CHAT_ID`, `/help`, `/quit`; a line ending with `\` goes
-on to the next. Ctrl-C stops an answer being written; the server keeps what there is.
+Anything else after `askcat` goes to OpenCode as it is: its folder, its subcommands (`askcat session list`, say). `askcat models` is
+askcat's own; `askcat code models` is OpenCode's.
 
-Chats made here are your askcat chats, at the top of the list on the web, and the web's chats open here: the answer is written by the
-server's chat API, with its web search, memory and permission modes. When the model wants to do something your chat's mode asks you
-about, the terminal asks (yes once, always in this chat, or no). A file attached goes to askcat's space on the server, as on the web.
+`-c` and `-r` are OpenCode's own. OpenCode 2.6.7's flags are `--continue` / `-c` (the last session) and `--session` / `-s ID` (a session by
+its id, made if there is none with that id); it has no flag that lets you pick one, so `askcat -r` without an id says so and points to
+`askcat session list` (OpenCode's own list of the folder's sessions). With `--web` they're refused: the web screen is where you pick.
+
+The terminal's own full-screen chat went in task 51: `askcat chat`, `chats`, `open` and `--plain` say so and end. askcat web's chats
+aren't in OpenCode; to read them from OpenCode, askcat-mcp's `search_chats` and `read_chat`.
+
+### `askcat ask`
+
+`askcat ask "QUESTION"` asks your askcat server once, as askcat web does (its tools, web search and memory as there), and prints the
+answer's text to stdout as it's written; it ends with 0. The question may come on stdin: `echo … | askcat ask`, or `askcat ask -`. It
+uses your default model (`askcat model`), or `-m MODEL`. The chat is kept in askcat web's list like any other; with `--temp` nothing is
+kept. If answering needs your approval (a change in one of your apps, in the "Ask" mode), `ask` doesn't answer it: it prints
+`This needs your approval: open it in askcat web: <link>` on stderr and ends with 3, and the chat waits for you there (with `--temp`
+the run is stopped instead, as a temporary chat can't be opened elsewhere). A failed answer: its reason on stderr, exit 1.
+
+### OpenCode's sessions in askcat web
+
+After each OpenCode run that `askcat` starts in the terminal (plain `askcat`, `askcat -c`, `-r`, `run`, or `askcat code --with
+opencode`; not `--web`, and not OpenCode's other subcommands such as `session list`), askcat asks OpenCode for the folder's sessions
+(`opencode --standalone session list --format json -n 100`) and, for each that changed since the last send, `opencode --standalone
+session export ID`. It sends a read-only copy of each to your askcat server with your token (`PUT /api/askcat/terminal/ID`), and askcat
+web lists them under "In the terminal", with "Continue in the terminal: askcat -r ID". What is sent of a session:
+
+- its id, its title, when it was made and last changed;
+- the last name of its folder only (`myproj`, never `/home/you/code/myproj`: the server refuses anything with a `/` or `\`);
+- its turns as text: your words and the answers' words; each tool call as one short line, its name only (`[tool: read]`), never its
+  input or output; no files, no thinking, nothing else of OpenCode's.
+
+It's capped: the last 200 turns, 50 KB a turn, 200 KB a session (the earlier turns left out, and the page says how many); at most 20
+sessions a run (the rest the next time). The server keeps at most 500 for an account (those changed longest ago go first). Deleting one
+in askcat web deletes askcat's copy only; it's sent again only if it changes in OpenCode. What was sent is noted beside the sign-in
+(`sent-sessions.json`: ids and times only).
+
+Not signed in, or the server can't be reached: one short line on stderr, and OpenCode's own exit code is kept. To turn it off for a run:
+`askcat --no-sync` (or `askcat code --no-sync`); for good: `askcat code --sync off` (`"sync": false` in the sign-in's config.json),
+`--sync on` again.
 
 ## `askcat code`
 
@@ -135,9 +193,35 @@ same path as Chat Completions (your keys, your pace, the server's GPU taking tur
 
 ```
 uv tool install askcat-mcp            # from the release's wheel, for now: uv tool install ./askcat_mcp-<version>-py3-none-any.whl
-claude mcp add askcat -- askcat-mcp   # Claude Code; other clients: command `askcat-mcp`, no arguments
+claude mcp add --scope user askcat -- askcat-mcp   # Claude Code; other clients: command `askcat-mcp`, no arguments
+codex mcp add askcat -- askcat-mcp                 # Codex
 askcat-mcp --http [--port 8737]       # streamable HTTP at http://127.0.0.1:8737/mcp, this computer only
 ```
+
+### Claude Code and Codex
+
+They stay outside askcat's launcher, on their own models and sign-in, and reach your apps through askcat-mcp. `askcat code --with
+claude` (or `--with codex`) gives it to them for one run; to keep it in their own settings (askcat's Settings → Claude Code and Codex
+shows the same lines, to copy):
+
+```
+uv tool install askcat-mcp
+askcat login                                       # askcat-mcp uses this sign-in
+claude mcp add --scope user askcat -- askcat-mcp
+codex mcp add askcat -- askcat-mcp
+```
+
+Without `askcat login`, give askcat-mcp your server's address and a token made in Settings → Tokens for agents (they keep it in their own
+settings file, as plain text):
+
+```
+claude mcp add --scope user askcat -e ASKCAT_SERVER=https://your-server.example -e ASKCAT_TOKEN=YOUR_TOKEN -- askcat-mcp
+codex mcp add askcat --env ASKCAT_SERVER=https://your-server.example --env ASKCAT_TOKEN=YOUR_TOKEN -- askcat-mcp
+```
+
+Codex waits 60 seconds for a tool by default; askcat's `ask` can take longer, so in `~/.codex/config.toml` under `[mcp_servers.askcat]`,
+`tool_timeout_sec = 900` (what `askcat code --with codex` gives it). The CSW Studio skill (askcat's Settings → Skills, to download) teaches
+them to use the tools well.
 
 Its own tools, all read only (`readOnlyHint`):
 
@@ -154,3 +238,25 @@ and the tools the server lists for outside clients (`GET /api/askcat/tools`), lo
 (bibcat, dbcat, tabcat, pdfcat, by corecat's tool registry), they appear here with no change to askcat-mcp: only those the token's scopes
 allow, with the hints the registry gives them (passed on unchanged), or else their kind's (read: `readOnlyHint`; change and can't be
 undone: `destructiveHint`).
+
+## Outside MCP servers that are programs
+
+An account may add an MCP server that is a package of PyPI or npm, at an exact version, when the server's admin has turned programs on
+(Server settings) and the account may run code (Running code, for each account). askcat runs it on the server, in its sandbox:
+
+- **No network.** Servers run on this server have no network in this release, whatever the admin's older list of packages that might
+  reach it says (that list is kept, so nothing breaks on upgrade, and not used). A network of their own that reaches only the internet
+  comes later.
+- Its keys are environment variables, kept sealed as an HTTP server's headers are, and given to the process through a file descriptor
+  the sandbox reads: never on a command line, which other users of the computer could read.
+- Each of its tools is asked about first, as a change, whatever the server says of it (its `readOnlyHint` is its own word).
+- Only where systemd holds the sandbox's limits of the whole (memory, processes); so many programs at once, an account's and the
+  server's; so many looks at programs an hour.
+- Installed once for every account that adds the same package and version, in a folder named by a hash of both, made aside and then
+  renamed into place, one install at a time. Before it's added the page shows what it installs: each package, its version and a hash.
+  Those are kept with the server, and a program whose installed packages are no longer those is not run until it's looked at again.
+  Environments no saved server uses are deleted after two days; an account may have only a few of them.
+- npm: what the package needs is resolved first with nothing of it run (`npm install --package-lock-only --ignore-scripts`), the lock
+  is checked (every package must be an https file of registry.npmjs.org with its hash: no tarball addresses, git, `file:` or links;
+  the dependency refused is named), and it's installed from that lock alone (`npm ci --ignore-scripts`, git turned off). PyPI: uv,
+  ready-made wheels from PyPI only; a dependency named by its URL is refused.

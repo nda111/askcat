@@ -17,12 +17,13 @@ import time
 APP = 'askcat'
 PLACE = ['appdata', APP]   # (the folder of My files corecat gives the app)
 IMAGES = 'Images'          # (the folder in it for the pictures drawn)
+FILES = 'Files'            # (and for the files make_file writes, maybe in folders of their own: makefile.py)
 REF = 'chat/'              # (a use's place in the app: the chat)
 SCHEMA = """
 create table if not exists askcat_files (
   user_id integer not null, node text not null,
   sha256 text, -- (its content as it was made)
-  why text not null, -- ('attachment' or 'picture')
+  why text not null, -- ('attachment', 'picture' or 'file')
   chat text, -- (the chat it was made for, once that's known; none for a temporary one)
   temp integer not null default 0, seen real not null, made real not null,
   primary key (user_id, node));
@@ -38,10 +39,15 @@ AT_ONCE = 5.0      # (seconds: what's written as a file is made, its maker's gra
 
 
 # ---------- what corecat knows: each read in one place (should it come to tell it another way) ----------
-KNOWN = ('1.8.', '1.9.', '1.10.', '1.11.')  # (the corecats these reads, and what they're taken to mean, were gone through with: 13_dev21_corecat_answers.md. 1.9: its storage the same as 1.8.0's, file for file; its
+KNOWN = ('1.8.', '1.9.', '1.10.', '1.11.', '1.12.', '1.13.')  # (the corecats these reads, and what they're taken to mean, were gone through with: 13_dev21_corecat_answers.md. 1.9: its storage the same as 1.8.0's, file for file; its
 #  database adds only that an account's number is never given again. 1.10.0-dev.1: storage/ and db.py the same as 1.9's, file for file; it adds
 #  tools.py, routes/ask.py and core.sync_read/sync_put, which only read the store through Lent and write sync_ops. 1.11.0-dev.1: storage/ the same
-#  as 1.10.0-dev.2's, file for file; db.py adds only the table mail_via (made beside the numbered versions), which askcat doesn't read)
+#  as 1.10.0-dev.2's, file for file; db.py adds only the table mail_via (made beside the numbered versions), which askcat doesn't read. 1.12.0-dev.1:
+#  storage/ and db.py the same as 1.11.0-dev.3's, file for file; it adds views.py, and tools.py/routes/ask.py take a card's view and its answer.
+#  1.13.0-dev.1: storage/ adds only store.delete_versions (rows of store_versions deleted; a file that had them keeps its `changed` apart from
+#  its `made` all the same, as askcat tells a changed one by); db.py adds only core_steps'
+#  column `undone`, which askcat doesn't read. 1.13.0-dev.2 and dev.3: db.py as dev.1's; storage/ adds only store.put_file (begin, put_block and
+#  finish in one call, as an upload's), which askcat doesn't call)
 READS = {'store_nodes': 'id account space parent kind name name_locked object made changed trashed', 'store_objects': 'id sha256 locked', 'store_grants': 'node app mode picked at',
          'store_uses': 'node app ref gone', 'store_alias': 'old new', 'store_versions': 'node', 'store_stars': 'node', 'store_shares': 'node', 'store_links': 'node'}
 
@@ -98,11 +104,13 @@ def moving(db, uid: int) -> bool:
 
 
 def _in_place(store, n: dict) -> bool:
-    """It lies where askcat puts its files: in AppData/askcat itself, or in the folder Images right in it, that nobody has named or moved (a folder's name and place aren't told by its files)"""
+    """It lies where askcat puts its files: in AppData/askcat itself, in the folder Images right in it, or in Files (and up to three folders in that), folders that nobody has named or moved
+    (a folder's name and place aren't told by its files)"""
     up = store.path(n)[1:-1][::-1]  # (from My files' top down, neither itself nor the top)
     if n['space'] != 'files' or [p['name'].lower() for p in up[:2]] != PLACE or any(p['name_locked'] for p in up):
         return False
-    return len(up) == 2 or (len(up) == 3 and up[2]['name'] == IMAGES and up[2]['changed'] == up[2]['made'])
+    untouched = all(p['changed'] == p['made'] for p in up[2:])
+    return len(up) == 2 or (len(up) == 3 and up[2]['name'] == IMAGES and untouched) or (3 <= len(up) <= 6 and up[2]['name'] == FILES and untouched)
 
 
 def _who(core, uid: int):
@@ -174,6 +182,36 @@ def forget(core):
     for r in core.db.q('select user_id, node from askcat_files'):
         if merged(core.db, r['node']) or not core.db.one('select 1 x from store_nodes where id = ?', r['node']):
             core.db.run('delete from askcat_files where user_id = ? and node = ?', r['user_id'], r['node'])
+
+
+def sha_of(db, node: str) -> str | None:
+    r = db.one(_NODE, node)
+    return r['sha256'] if r else None
+
+
+def still_made(core, uid: int, node: str, sha256: str | None) -> str | None:
+    """Why this file isn't as askcat made it any more (for its step's undo and redo); None: it is, and askcat's own still"""
+    db = core.db
+    if not knows(db):
+        return 'a corecat not known'
+    n, r = db.one(_NODE, node), db.one('select * from askcat_files where user_id = ? and node = ?', uid, node)
+    if not n or n['account'] != uid or n['kind'] != 'file' or merged(db, node):
+        return 'no such file'
+    if not r or not _made_it(db, n):
+        return 'not made by askcat'
+    if n['locked'] or not n['sha256'] or n['sha256'] != r['sha256'] or (sha256 and n['sha256'] != sha256):
+        return 'changed since'
+    if n['name_locked'] or db.one('select 1 x from store_versions where node = ?', node):
+        return 'named or written anew since'
+    if not _in_place(core.store, n) and not n['trashed']:
+        return 'moved since'
+    # (another app's use or grant of the file itself, or of a folder of askcat's it's in; not of My files or AppData above them: an app given
+    # all of My files (a folder picked for it) doesn't use this one, and the file goes only to the trash, where it can be brought back)
+    path = core.store.path(n)
+    up = [p['id'] for p in path[:-2]] if len(path) > 2 else [n['id']]
+    if _others(db, up):
+        return 'used elsewhere'
+    return None
 
 
 # ---------- the one way a file goes ----------
@@ -299,6 +337,21 @@ def settle(core, uid: int) -> tuple[dict, list]:
             if (nid, ref) not in want and ref.startswith(REF) and not _held(db, uid, nid):
                 store.unuse(w, nid, ref)
     return old, sorted(gone)
+
+
+def trashed(core, uid: int) -> list[str]:
+    """The files the account's chats have that are in the trash now (a made file's step undone; put there by hand): their ids as the chats
+    have them, for the page to show them so"""
+    from . import trash
+    db, store = core.db, core.store
+    if not readable(db) or (data := chats(db, uid)) is None:
+        return []
+    out = []
+    for node in sorted(trash.nodes_of(data)):
+        n = db.one('select account, kind, trashed from store_nodes where id = ?', real(store, node))
+        if n and n['account'] == uid and n['kind'] == 'file' and n['trashed']:
+            out.append(node)
+    return out
 
 
 def tidy(core, left: float):

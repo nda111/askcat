@@ -2,7 +2,8 @@
 Ollama (/api/embed), another server of the admin's that speaks OpenAI's way (/v1/embeddings), or an account's own provider with its key;
 marked in /v1/models and never a chat's; the admin's default for requests that name none; the limits; float and base64; an agent's token
 as for chats; nothing pulled. Through the bus: {texts, model?} -> {model, dims, vectors, limits}, refusals that say the limits, the asking
-app logged without the texts.
+app logged without the texts. (Task 47) the bus always in the model's turn on the server's loop (known from its start), after everybody's
+answers; `busy` in every answer, `texts: []` for it alone; a short keep_alive to Ollama.
 A made-up Ollama and a made-up OpenAI-compatible server on real ports (127.0.0.1, 8765 and up), a made-up provider in this process.
 No model, no GPU, no real key, nothing on the network.
 Run: uv run python tests/test_embed.py"""
@@ -119,6 +120,7 @@ _tee, log = contextlib.ExitStack(), io.StringIO()
 DATA = Path(tempfile.mkdtemp(prefix='askcat-embed-'))
 c = TestClient(create_app(C.load(str(DATA)), apps=[plugin.app, FINDER]), follow_redirects=False, client=('127.0.0.1', 50000)); c.__enter__()
 c.post('/api/core/setup', json={'username': 'boss', 'password': 'correct horse'}).raise_for_status()
+ok("the server's loop known as it starts, before any embedding is asked (the bus's `embed` takes the model's turn there)", plugin._loop['main'] is not None and plugin._loop['main'].is_running())
 _tee.enter_context(contextlib.redirect_stdout(log)); _tee.enter_context(contextlib.redirect_stderr(log))
 A = '/api/askcat'
 B1 = {'X-Askcat-Secret': secrets.token_urlsafe(32)}
@@ -138,7 +140,7 @@ r = E(input=['cats nap', 'at noon'], model='ollama/bge-m3:latest')
 got = r.json()
 ok("the server's Ollama, by its /api/embed: OpenAI's answer, in order, with the tokens it read", r.status_code == 200 and got['object'] == 'list' and got['model'] == 'ollama/bge-m3:latest'
    and [d['index'] for d in got['data']] == [0, 1] and got['data'][1]['embedding'] == vec('at noon', 4) and got['data'][0]['object'] == 'embedding' and got['usage'] == {'prompt_tokens': 7, 'total_tokens': 7}
-   and SEEN['ollama'][-1] == {'model': 'bge-m3:latest', 'input': ['cats nap', 'at noon'], 'truncate': True}, got)
+   and SEEN['ollama'][-1] == {'model': 'bge-m3:latest', 'input': ['cats nap', 'at noon'], 'truncate': True, 'keep_alive': '30s'}, got)
 got = E(input='one text', model='vllm/my-encoder').json()
 ok("another server of the admin's, OpenAI's way: one text as a list of one; its answer put back in order", got['data'] == [{'object': 'embedding', 'index': 0, 'embedding': vec('one text', 3)}] and SEEN['vllm'][-1] == {'model': 'my-encoder', 'input': ['one text'], 'encoding_format': 'float'}, got)
 got = E(input=['a', 'b'], model='vllm/my-encoder').json()
@@ -178,7 +180,28 @@ ok('kept in the usage, as chats are: each call, the tokens read', (use['n'], use
 
 # ---------- the bus: the server's other apps ----------
 got = c.post('/api/finder/vectors', json={'texts': ['page one', 'page two']}).json()['got']
-ok("another app's `embed`: {model, dims, vectors, limits}, the same path and default", got == {'model': 'ollama/bge-m3:latest', 'dims': 4, 'vectors': [vec('page one', 4), vec('page two', 4)], 'limits': {'texts': plugin.EMBED_TEXTS, 'chars': plugin.EMBED_CHARS}}, got)
+ok("another app's `embed`: {model, dims, vectors, limits, busy}, the same path and default", got == {'model': 'ollama/bge-m3:latest', 'dims': 4, 'vectors': [vec('page one', 4), vec('page two', 4)], 'busy': 0, 'limits': {'texts': plugin.EMBED_TEXTS, 'chars': plugin.EMBED_CHARS}}, got)
+ok('... given back after 30 s by default (not left in VRAM beside the chat model)', SEEN['ollama'][-1]['keep_alive'] == '30s')
+for asked_, sent_ in ((5, '5s'), ('2m', '120s'), (99999, f'{plugin.EMBED_KEEP_MOST}s'), ('forever', '30s'), (-1, '30s')):
+    c.post('/api/finder/vectors', json={'texts': ['k'], 'keep_alive': asked_}).raise_for_status()
+    ok(f'... keep_alive as the body says, within its cap: {asked_!r}', SEEN['ollama'][-1]['keep_alive'] == sent_, SEEN['ollama'][-1])
+ok('... nothing for an OpenAI-compatible server', E(input='x', model='vllm/my-encoder', keep_alive=5).status_code == 200 and 'keep_alive' not in json.dumps(SEEN['vllm'][-1]), SEEN['vllm'][-1])
+ok('... texts: []: how busy the server is, and the limits, nothing embedded', c.post('/api/finder/vectors', json={'texts': []}).json()['got'] == {'busy': 0, 'limits': {'texts': plugin.EMBED_TEXTS, 'chars': plugin.EMBED_CHARS}})
+plugin._runs[(0, 'run-busy-a')] = {'done': False}; plugin._runs[(0, 'run-busy-b')] = {'done': True}; plugin._tool_calls['n'] += 1
+ok('... busy: the chat and tool runs going now', c.post('/api/finder/vectors', json={'texts': []}).json()['got']['busy'] == 2 and c.post('/api/finder/vectors', json={'texts': ['b']}).json()['got']['busy'] == 2)
+plugin._runs.pop((0, 'run-busy-a')); plugin._runs.pop((0, 'run-busy-b')); plugin._tool_calls['n'] -= 1
+# (a chat waiting goes before the next batch: a turn held by somebody's answer, of the chat model's lane; the bus's batch waits, then goes)
+import asyncio, threading as _th
+held_, go_ = asyncio.Event(), _th.Event()
+async def chat_turn():
+    async with plugin.turns.turn('ollama/gemma4:e4b', 1, None, ''):
+        go_.set(); await held_.wait()
+loop_ = plugin._loop['main']; asyncio.run_coroutine_threadsafe(chat_turn(), loop_); go_.wait(5)
+out_ = {}
+th_ = _th.Thread(target=lambda: out_.update(c.post('/api/finder/vectors', json={'texts': ['while a chat']}).json())); n_ = len(SEEN['ollama']); th_.start(); th_.join(0.6)
+ok("... not while somebody's answer goes on (another model's lane): it waits its turn", th_.is_alive() and len(SEEN['ollama']) == n_ and plugin.turns.lanes.get('ollama/bge-m3:latest') and plugin.turns.lanes['ollama/bge-m3:latest'].waiting)
+loop_.call_soon_threadsafe(held_.set); th_.join(10)
+ok('... then it goes', out_.get('got', {}).get('vectors') == [vec('while a chat', 4)] and len(SEEN['ollama']) == n_ + 1, out_)
 got = c.post('/api/finder/vectors', json={'texts': ['x'], 'model': 'vllm/my-encoder'}).json()['got']
 ok('... a model named', got['model'] == 'vllm/my-encoder' and got['dims'] == 3)
 got = c.post('/api/finder/vectors-async', json={'texts': ['from the loop']}).json()

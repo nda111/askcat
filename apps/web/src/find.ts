@@ -31,7 +31,7 @@ const read = new WeakMap<Turn, { part: Part; text: string }[]>()
 function partsOf(turn: Turn) {
   let parts = read.get(turn)
   if (!parts) {
-    parts = ([['quote', turn.quote && formulasIn(turn.quote).map((x) => (typeof x === 'string' ? x : x.tex)).join('')], ['thought', turn.thought], ['text', turn.role === 'user' ? turn.content : plain(maths(turn.web?.sources.length ? uncited(turn.content) : turn.content))]] as const).filter((x): x is [Part, string] => !!x[1]).map(([part, text]) => ({ part, text }))
+    parts = ([['quote', turn.quote && formulasIn(turn.quote).map((x) => (typeof x === 'string' ? x : x.tex)).join('')], ['thought', turn.thought], ['text', turn.role === 'user' ? turn.asked ?? turn.content : plain(maths(turn.web?.sources.length ? uncited(turn.content) : turn.content))]] as const).filter((x): x is [Part, string] => !!x[1]).map(([part, text]) => ({ part, text }))
     read.set(turn, parts)
   }
   return parts

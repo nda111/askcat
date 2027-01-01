@@ -1,0 +1,632 @@
+[
+{
+"app": "bibcat",
+"name": "update",
+"what": "Change one field of a reference in the bibcat library: give the whole new value, or old (text in it to replace, exactly once) and value; an empty value takes the field away. Gives the field as it was and as it is.",
+"kind": "change",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "file",
+"what": "Put references in a collection of the bibcat library, or take them out of it (out: true; they stay in the library); gives those changed.",
+"kind": "change",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "tag",
+"what": "Tag references of the bibcat library; gives those changed.",
+"kind": "change",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "untag",
+"what": "Take tags off references of the bibcat library; gives those changed.",
+"kind": "change",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "note",
+"what": "Add to a reference's note in the bibcat library (after what's there), or replace a piece of it: old (exactly once in it) becomes text. Gives the note as it is.",
+"kind": "change",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "make_collection",
+"what": "Make a collection in the bibcat library, at the top or inside another; gives its id.",
+"kind": "change",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "trash",
+"what": "Move references of the bibcat library to its trash (they can be restored); gives those moved.",
+"kind": "change",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "restore",
+"what": "Restore references from the bibcat library's trash; gives those restored.",
+"kind": "change",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "share_collection",
+"what": "Share a collection of the bibcat library with other accounts on this server (by username), as viewers, editors or managers; a collection shared already: ask more people in. Gives the share and who was asked.",
+"kind": "lasting",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "send",
+"what": "Send references of the bibcat library to another account on this server (by username) as bibcat mail, with a note; the mail says it was sent with askcat. Gives who it went to.",
+"kind": "lasting",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "find",
+"what": "Find references in the bibcat library by words of their title, authors, year, venue or DOI; gives each one's id, title, authors, year, venue, DOI and whether it has a PDF.",
+"kind": "read",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "get",
+"what": "Get one reference of the bibcat library in full, as CSL-JSON, with its collections, tags, note and its PDF for you to read.",
+"kind": "read",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "add",
+"what": "Add references to the bibcat library by their DOIs or arXiv numbers, optionally into a collection; gives the ids of those added.",
+"kind": "change",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "collections",
+"what": "List the bibcat library's collections as a tree: each one's id, name, path and how many references are in it (itself, and with those inside it).",
+"kind": "read",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "list",
+"what": "List the references of the bibcat library, of a collection, a tag or the trash, in the library's order, by pages; gives each one's id, title, authors, year, venue, DOI, whether it has a PDF, and the total.",
+"kind": "read",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "fulltext",
+"what": "Read pages of a reference's attached PDF: gives the text of those pages (at most 10 at once).",
+"kind": "read",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "notes",
+"what": "Read the notes of one or more references: gives each one's id, title and note.",
+"kind": "read",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "export",
+"what": "Export references of the bibcat library as BibTeX or CSL-JSON: gives the text, for references by their ids or a whole collection.",
+"kind": "read",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "related",
+"what": "List related works of a reference, from OpenAlex: the works it cites, or those that cite it, by how often cited or by year, 20 a page; gives each one's title, authors, year, venue, DOI, citations and whether it is in the library.",
+"kind": "read",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "bibcat",
+"name": "duplicates",
+"what": "Find references that are in the bibcat library more than once: groups of the same DOI, or the same title, first author and year, or titles nearly alike; gives each group and why.",
+"kind": "read",
+"touches": {
+"en": "your bibcat library",
+"ko": "bibcat 서재"
+}
+},
+{
+"app": "tabcat",
+"name": "list_tabs",
+"what": "List the tabs open in the person's browsers, each with its browser, window, title and address.",
+"kind": "read",
+"touches": {
+"en": "the tabs open in your browsers, in tabcat",
+"ko": "tabcat의 브라우저별 열린 탭"
+}
+},
+{
+"app": "tabcat",
+"name": "search",
+"what": "Find saved tabs, folders, groups and workspaces on the board, and open tabs, whose title or address has all the words; each with its id and place.",
+"kind": "read",
+"touches": {
+"en": "your tabcat board",
+"ko": "tabcat 보드"
+}
+},
+{
+"app": "tabcat",
+"name": "workspaces",
+"what": "List the board's workspaces (its own and those shared with the person), each with its id, its categories and how many groups and tabs it has.",
+"kind": "read",
+"touches": {
+"en": "your tabcat board",
+"ko": "tabcat 보드"
+}
+},
+{
+"app": "tabcat",
+"name": "groups",
+"what": "List a workspace's groups, each with its id, its category and how many tabs it has.",
+"kind": "read",
+"touches": {
+"en": "your tabcat board",
+"ko": "tabcat 보드"
+}
+},
+{
+"app": "tabcat",
+"name": "group",
+"what": "List a group's (or a folder's) tabs and folders in order, each with its id, title and address.",
+"kind": "read",
+"touches": {
+"en": "your tabcat board",
+"ko": "tabcat 보드"
+}
+},
+{
+"app": "tabcat",
+"name": "recently_deleted",
+"what": "List what was moved to Recently deleted in the last 30 days, newest first, each with its id (for tabcat_restore) and where it was.",
+"kind": "read",
+"touches": {
+"en": "your tabcat board",
+"ko": "tabcat 보드"
+}
+},
+{
+"app": "tabcat",
+"name": "save_tabs",
+"what": "Save addresses as tabs at the end of a group or folder (or of a new group); gives back their ids.",
+"kind": "change",
+"touches": {
+"en": "your tabcat board (undone in tabcat, or put back from Recently deleted)",
+"ko": "tabcat 보드 (tabcat에서 되돌리거나 최근 삭제에서 복원)"
+}
+},
+{
+"app": "tabcat",
+"name": "move_tabs",
+"what": "Move saved tabs or folders, by their ids, into a group or folder, at a position or at its end.",
+"kind": "change",
+"touches": {
+"en": "your tabcat board (undone in tabcat, or put back from Recently deleted)",
+"ko": "tabcat 보드 (tabcat에서 되돌리거나 최근 삭제에서 복원)"
+}
+},
+{
+"app": "tabcat",
+"name": "rename",
+"what": "Rename a workspace, category, group, folder or saved tab, by its id; a group named like another gets a number.",
+"kind": "change",
+"touches": {
+"en": "your tabcat board (undone in tabcat, or put back from Recently deleted)",
+"ko": "tabcat 보드 (tabcat에서 되돌리거나 최근 삭제에서 복원)"
+}
+},
+{
+"app": "tabcat",
+"name": "make_group",
+"what": "Make an empty group at the end of a category (or of a workspace's first category); gives back its id.",
+"kind": "change",
+"touches": {
+"en": "your tabcat board (undone in tabcat, or put back from Recently deleted)",
+"ko": "tabcat 보드 (tabcat에서 되돌리거나 최근 삭제에서 복원)"
+}
+},
+{
+"app": "tabcat",
+"name": "trash",
+"what": "Move workspaces, categories, groups, folders or saved tabs, by their ids, to Recently deleted, where they stay 30 days.",
+"kind": "change",
+"touches": {
+"en": "your tabcat board (undone in tabcat, or put back from Recently deleted)",
+"ko": "tabcat 보드 (tabcat에서 되돌리거나 최근 삭제에서 복원)"
+}
+},
+{
+"app": "tabcat",
+"name": "restore",
+"what": "Put something back from Recently deleted, by its id there, where it was (or as near as is left).",
+"kind": "change",
+"touches": {
+"en": "your tabcat board (undone in tabcat, or put back from Recently deleted)",
+"ko": "tabcat 보드 (tabcat에서 되돌리거나 최근 삭제에서 복원)"
+}
+},
+{
+"app": "pdfcat",
+"name": "list_files",
+"what": "List the PDFs on the person's pdfcat bookshelf: each file's id, name, number of pages and size.",
+"kind": "read",
+"touches": {
+"en": "your pdfcat bookshelf",
+"ko": "pdfcat 책장"
+}
+},
+{
+"app": "pdfcat",
+"name": "read_page",
+"what": "Read pages of a PDF on the pdfcat bookshelf: gives the text of those pages (at most 10 at once).",
+"kind": "read",
+"touches": {
+"en": "your pdfcat bookshelf",
+"ko": "pdfcat 책장"
+}
+},
+{
+"app": "pdfcat",
+"name": "search",
+"what": "Search the text of PDFs on the pdfcat bookshelf for words: gives each place found, its page and the text around it.",
+"kind": "read",
+"touches": {
+"en": "your pdfcat bookshelf",
+"ko": "pdfcat 책장"
+}
+},
+{
+"app": "pdfcat",
+"name": "outline",
+"what": "Get a PDF's outline (its table of contents) from the pdfcat bookshelf: each entry's title, level and page.",
+"kind": "read",
+"touches": {
+"en": "your pdfcat bookshelf",
+"ko": "pdfcat 책장"
+}
+},
+{
+"app": "pdfcat",
+"name": "info",
+"what": "Get a PDF's details from the pdfcat bookshelf: its title, author and other metadata, pages, page sizes, size and versions.",
+"kind": "read",
+"touches": {
+"en": "your pdfcat bookshelf",
+"ko": "pdfcat 책장"
+}
+},
+{
+"app": "pdfcat",
+"name": "annotations",
+"what": "List the highlights and notes in a PDF on the pdfcat bookshelf: each one's page, kind, the text it marks and its note.",
+"kind": "read",
+"touches": {
+"en": "your pdfcat bookshelf",
+"ko": "pdfcat 책장"
+}
+},
+{
+"app": "pdfcat",
+"name": "annotate",
+"what": "Add a highlight over words on a page of a PDF, or a note, and save it as a new version: gives what it marked.",
+"kind": "change",
+"touches": {
+"en": "your PDFs in dbcat (a new version of each, or a new file)",
+"ko": "dbcat의 PDF (새 버전, 또는 새 파일)"
+}
+},
+{
+"app": "pdfcat",
+"name": "rotate",
+"what": "Turn pages of a PDF clockwise and save it as a new version: gives its pages after.",
+"kind": "change",
+"touches": {
+"en": "your PDFs in dbcat (a new version of each, or a new file)",
+"ko": "dbcat의 PDF (새 버전, 또는 새 파일)"
+}
+},
+{
+"app": "pdfcat",
+"name": "delete_pages",
+"what": "Delete pages from a PDF and save it as a new version: gives how many pages are left.",
+"kind": "change",
+"touches": {
+"en": "your PDFs in dbcat (a new version of each, or a new file)",
+"ko": "dbcat의 PDF (새 버전, 또는 새 파일)"
+}
+},
+{
+"app": "pdfcat",
+"name": "reorder",
+"what": "Put the pages of a PDF in a new order and save it as a new version: gives its pages after.",
+"kind": "change",
+"touches": {
+"en": "your PDFs in dbcat (a new version of each, or a new file)",
+"ko": "dbcat의 PDF (새 버전, 또는 새 파일)"
+}
+},
+{
+"app": "pdfcat",
+"name": "extract",
+"what": "Make a new PDF of some pages of a PDF, beside it (the file itself stays as it is): gives the new file.",
+"kind": "change",
+"touches": {
+"en": "your PDFs in dbcat (a new version of each, or a new file)",
+"ko": "dbcat의 PDF (새 버전, 또는 새 파일)"
+}
+},
+{
+"app": "pdfcat",
+"name": "merge",
+"what": "Make a new PDF of several PDFs one after another, beside the first (they stay as they are): gives the new file.",
+"kind": "change",
+"touches": {
+"en": "your PDFs in dbcat (a new version of each, or a new file)",
+"ko": "dbcat의 PDF (새 버전, 또는 새 파일)"
+}
+},
+{
+"app": "pdfcat",
+"name": "find_passages",
+"what": "Find passages in the PDFs on the pdfcat bookshelf by what they are about, not only their exact words: gives each passage's file, name, page and text, the best first.",
+"kind": "read",
+"touches": {
+"en": "your pdfcat bookshelf",
+"ko": "pdfcat 책장"
+}
+},
+{
+"app": "dbcat",
+"name": "list",
+"what": "List what's in a folder of the person's files (names, kinds, sizes, dates); with no path or id, the places at the top.",
+"kind": "read",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "tree",
+"what": "Show a folder and what's in it, a few levels down (3 at most), as an indented list of names; 500 entries at most.",
+"kind": "read",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "search",
+"what": "Find files and folders by words in their names, or text files by text in them, under a folder or in all the person's files.",
+"kind": "read",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "info",
+"what": "Tell about one file or folder: its size, type, dates, versions, links, and who it is shared with or who shared it.",
+"kind": "read",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "versions",
+"what": "List a file's earlier versions (dates, sizes), newest first, each with the id dbcat_restore_version takes.",
+"kind": "read",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "read_file",
+"what": "Read a file of the person's: a text file comes back as its lines (a range of them if given), any other (a PDF, a picture) as the file itself.",
+"kind": "read",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "read_files",
+"what": "Read several files of the person's at once (10 at most), each as dbcat_read_file reads it; one not there is said, the rest read.",
+"kind": "read",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "write_text",
+"what": "Write a text file in the person's files: a new version of one that is there (the earlier kept), or a new file.",
+"kind": "change",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "edit_text",
+"what": "Change a text file by replacing a piece of its text, exactly as it is there (found once), with new text; a new version, the earlier kept.",
+"kind": "change",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "make_folder",
+"what": "Make a folder in the person's files, and the folders above it that aren't there yet; one already there is said, not made again.",
+"kind": "change",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "move",
+"what": "Move a file or folder of the person's into another folder, or rename it (give name), or both.",
+"kind": "change",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "copy",
+"what": "Copy a file of the person's (or one shared with them) into a folder of theirs; a folder is copied file by file, not here.",
+"kind": "change",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "trash",
+"what": "Move a file or folder of the person's to the trash, where it is kept for a while and can be restored in dbcat.",
+"kind": "change",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "restore",
+"what": "Bring a file or folder back from the person's trash, to where it was (or to the top of its place, if that is gone).",
+"kind": "change",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "restore_version",
+"what": "Make an earlier version of a file the file again; the version it has now stays among its versions.",
+"kind": "change",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "share",
+"what": "Share a file or folder of the person's with another account on this server, to look at or to change; they are told by mail.",
+"kind": "lasting",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "make_link",
+"what": "Make a link to a file or folder of the person's, for anyone who has it to open (and download), with a password and an end if given.",
+"kind": "lasting",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+},
+{
+"app": "dbcat",
+"name": "delete_for_good",
+"what": "Delete a file or folder in the person's trash for good, with what is in it: it can't be brought back.",
+"kind": "lasting",
+"touches": {
+"en": "your files in dbcat",
+"ko": "dbcat의 파일"
+}
+}
+]

@@ -138,7 +138,7 @@ try:
     for m in boss.get('/api/askcat/memory').json()['items']: boss.delete(f"/api/askcat/memory/{m['id']}")
     A.click('#import-again'); A.locator('#import-result[data-state=done]').wait_for(timeout=30_000)
     check('1 memories brought back' in A.locator('#import-result').inner_text(), 'again: the memory, gone meanwhile, back')
-    A.click('#memory-open'); A.locator('#memory-list').wait_for(); came = A.locator('#memory-list [data-memory-came=askcat]'); came.wait_for()
+    A.click('#settings-tab-chats'); A.locator('#pane-chats #memory-open').wait_for(); A.click('#memory-open'); A.locator('#memory-list').wait_for(); came = A.locator('#memory-list [data-memory-came=askcat]'); came.wait_for()
     check(came.inner_text().startswith('Imported from askcat'), f'where it came from, said in the list ({came.inner_text()!r})'); shot(A, 'export-memory-came.png'); A.keyboard.press('Escape'); A.locator('#memory').wait_for(state='detached')
     A.keyboard.press('Escape')
     wait(A, "document.querySelectorAll('#chat-list [data-chat]').length && [...document.querySelectorAll('#chat-list [data-kind=group]')].filter((e) => e.textContent.includes('Imported from askcat')).length === 2")

@@ -1,8 +1,10 @@
-//! `askcat code`: a coding agent of the person's choice, started with askcat-mcp (askcat's tools), none of them bundled:
+//! `askcat code` (and plain `askcat`, which is `askcat code --with opencode`): a coding agent of the person's choice, started with
+//! askcat-mcp (askcat's tools), none of them bundled:
 //! - OpenCode (MIT): also with the askcat server as its model provider (its OpenAI-compatible endpoint: the account's models, the keys
 //!   staying on the server). Its setup is given for this run only (OPENCODE_CONFIG_CONTENT, over the person's own), and OpenCode runs with
 //!   a private server of its own (--standalone), which reads that environment. `--web`: `opencode serve` instead (OpenCode's web
 //!   screen, 2.x), on 127.0.0.1:8096 (or --port) in the folder given, with a password made for the run (OPENCODE_PASSWORD).
+//!   `-c` is OpenCode's own (--continue: its last session); `-r SESSION` is made its --session (OpenCode 2.6.7 has no flag to pick one).
 //! - Claude Code: askcat-mcp given for this run only (--mcp-config); the models are Claude's, with Claude Code's own sign-in.
 //! - Codex: askcat-mcp given for this run only (-c mcp_servers.askcat…), and the askcat server as its model provider by OpenAI's
 //!   Responses API (/v1/responses), with the model's context window as the server says it, so Codex knows how much it may send;
@@ -25,6 +27,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const SKILL: &str = include_str!("../../plugin/askcat_server/bundled/csw-studio/SKILL.md");
 /// A harness is running: Ctrl+C is its own (main.rs leaves it to it, and askcat tidies up once it has ended)
 pub static RUNNING: AtomicBool = AtomicBool::new(false);
+/// While OpenCode's sessions are sent after its run (sync.rs): Ctrl+C ends askcat with OpenCode's own exit code, never another
+pub static SYNCING: AtomicBool = AtomicBool::new(false);
+pub static EXIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Harness {
@@ -297,16 +302,49 @@ impl Placed {
     }
 }
 
-const USE: &str = "askcat code [--with opencode|claude|codex] [--model MODEL] [--own-model] [--no-skill] [--print-setup] [THEIR OWN ARGUMENTS…]
+const USE: &str = "askcat code [--with opencode|claude|codex] [--model MODEL] [--own-model] [--no-skill] [--no-sync] [--print-setup] [THEIR OWN ARGUMENTS…]
 askcat code --with opencode --web [--port 8096] [DIR]   OpenCode's web screen (its server, on 127.0.0.1 only, with a password made for the run)
   --model: the askcat model OpenCode or Codex runs on (else your default: `askcat model`, else the server's)
   --own-model: Codex on its own models and sign-in (else on your askcat models)
   --no-skill: don't put the CSW Studio skill (how to use askcat's tools) where the harness reads this folder's skills for the run
-askcat code --default opencode|claude|codex      the one used when --with isn't given (now: {now})";
+  --no-sync: after this OpenCode run, don't send its sessions to askcat web's list (\"In the terminal\")
+askcat code --sync on|off      whether OpenCode's sessions are sent to askcat web after each run in the terminal (now: {sync}): their
+  titles, times, the folder's last name and their words (each tool as one line, no file and no tool output); never the folder's path
+  With OpenCode: -c, --continue its last session; -r, --resume SESSION one by its id (OpenCode's --session; it has no flag to pick
+  one: `askcat session list` lists them). With Claude Code or Codex, their own arguments are theirs.
+askcat code --default opencode|claude|codex      the one used when --with isn't given (now: {now})
+Plain `askcat` is `askcat code --with opencode`.";
+
+fn usage(c: &Config) -> String {
+    USE.replace("{now}", c.harness_or_default()).replace("{sync}", if c.sync { "on" } else { "off" })
+}
+
+/// OpenCode's arguments with askcat's `-r` / `--resume SESSION` made OpenCode's own `--session SESSION` (OpenCode 2.6.7: --continue/-c
+/// and --session/-s ID; no flag that lets the person pick a session). Without a session id: Err, said plainly. Everything else as it was.
+pub fn opencode_resume(args: &[String]) -> Result<Vec<String>, String> {
+    let none = "-r: OpenCode has no flag to pick a session to go on with (it has -c, --continue for its last one, and --session ID). List \
+                yours with `askcat session list` (OpenCode's own, in the project's folder), then: askcat -r SESSION_ID. Or pick one inside OpenCode.";
+    let mut out = vec![];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-r" | "--resume" => match it.next() {
+                Some(id) if !id.starts_with('-') => out.extend(["--session".to_string(), id.clone()]),
+                _ => return Err(none.into()),
+            },
+            _ => match a.strip_prefix("--resume=") {
+                Some("") => return Err(none.into()),
+                Some(id) => out.extend(["--session".to_string(), id.to_string()]),
+                None => out.push(a.clone()),
+            },
+        }
+    }
+    Ok(out)
+}
 
 /// `askcat code …`
 pub fn run(c: &Config, args: &[String]) -> i32 {
-    let (mut with, mut print_only, mut own_model, mut rest, mut skill) = (None, false, false, vec![], true);
+    let (mut with, mut print_only, mut own_model, mut rest, mut skill, mut sync) = (None, false, false, vec![], true, c.sync);
     let (mut web, mut port) = (false, WEB_PORT);
     let mut model_arg: Option<(String, String)> = None; // (--model or -m, as given, and the model)
     let mut it = args.iter();
@@ -314,7 +352,7 @@ pub fn run(c: &Config, args: &[String]) -> i32 {
         match a.as_str() {
             "--with" | "--default" => {
                 let Some(h) = it.next().and_then(|x| Harness::parse(x)) else {
-                    eprintln!("askcat: {a} opencode, claude or codex\n{}", USE.replace("{now}", c.harness_or_default()));
+                    eprintln!("askcat: {a} opencode, claude or codex\n{}", usage(c));
                     return 2;
                 };
                 if a == "--default" {
@@ -340,6 +378,25 @@ pub fn run(c: &Config, args: &[String]) -> i32 {
             },
             "--own-model" => own_model = true,
             "--no-skill" => skill = false,
+            "--no-sync" => sync = false,
+            "--sync" => {
+                let on = match it.next().map(String::as_str) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => {
+                        eprintln!("askcat: --sync on or off (now: {})", if c.sync { "on" } else { "off" });
+                        return 2;
+                    }
+                };
+                let mut f = crate::config::load_file();
+                f.sync = on;
+                if let Err(e) = crate::config::save(&f) {
+                    eprintln!("askcat: {e}");
+                    return 1;
+                }
+                println!("{}", if on { "OpenCode's sessions are sent to askcat web after each run in the terminal." } else { "OpenCode's sessions aren't sent to askcat web any more (what was sent stays there till you delete it)." });
+                return 0;
+            }
             "--model" | "-m" => {
                 let Some(m) = it.next() else {
                     eprintln!("askcat: {a} which model (`askcat models` lists them)");
@@ -348,7 +405,7 @@ pub fn run(c: &Config, args: &[String]) -> i32 {
                 model_arg = Some((a.clone(), m.clone()));
             }
             "--help" if rest.is_empty() => {
-                println!("{}", USE.replace("{now}", c.harness_or_default()));
+                println!("{}", usage(c));
                 return 0;
             }
             _ => rest.push(a.clone()),
@@ -358,6 +415,19 @@ pub fn run(c: &Config, args: &[String]) -> i32 {
     if web && h != Harness::OpenCode {
         eprintln!("askcat: --web is OpenCode's (its web screen): askcat code --with opencode --web [--port {WEB_PORT}] [DIR]");
         return 2;
+    }
+    if web && rest.iter().any(|a| ["-c", "--continue", "-r", "--resume", "-s", "--session"].contains(&a.as_str()) || a.starts_with("--resume=") || a.starts_with("--session=")) {
+        eprintln!("askcat: --web starts OpenCode's web screen, where you pick a session; -c, -r and --session are for the terminal");
+        return 2;
+    }
+    if h == Harness::OpenCode && !web {
+        match opencode_resume(&rest) {
+            Ok(r) => rest = r,
+            Err(why) => {
+                eprintln!("askcat: {why}");
+                return 2;
+            }
+        }
     }
     if !web && port != WEB_PORT {
         eprintln!("askcat: --port goes with --web");
@@ -468,22 +538,38 @@ pub fn run(c: &Config, args: &[String]) -> i32 {
     } else {
         None
     };
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(&exe);
     cmd.args(&cmd_args).args(&rest);
     for (k, v) in env {
         cmd.env(k, v);
     }
     RUNNING.store(true, Ordering::SeqCst);
-    let code = match cmd.status() {
-        Ok(s) => s.code().unwrap_or(1),
+    let (code, started) = match cmd.status() {
+        Ok(s) => (s.code().unwrap_or(1), true),
         Err(e) => {
             eprintln!("askcat: {} could not be started: {e}", h.title());
-            1
+            (1, false)
         }
     };
     RUNNING.store(false, Ordering::SeqCst);
     if let Some(p) = placed {
         p.take_away();
+    }
+    // (OpenCode's sessions to askcat web's list, after a run that may have made some; its exit code kept whatever happens)
+    if started && sync && h == Harness::OpenCode {
+        if let Some(dir) = crate::sync::run_makes_sessions(&rest, &here) {
+            let how: Vec<String> = match rest.iter().position(|a| a == "--server") {
+                Some(i) if i + 1 < rest.len() => vec!["--server".into(), rest[i + 1].clone()],
+                _ => match rest.iter().find(|a| a.starts_with("--server=")) {
+                    Some(a) => vec![a.clone()],
+                    None => vec!["--standalone".into()],
+                },
+            };
+            EXIT.store(code, Ordering::SeqCst);
+            SYNCING.store(true, Ordering::SeqCst);
+            crate::sync::after_run(c, &exe, &dir, &how);
+            SYNCING.store(false, Ordering::SeqCst);
+        }
     }
     code
 }
@@ -642,7 +728,7 @@ fn run_web(c: &Config, conf: &Value, mut env: Vec<(&str, String)>, rest: &[Strin
 mod tests {
     use super::*;
     fn conf() -> Config {
-        Config { server: "https://box.example".into(), token: "t0ken".into(), model: "ollama/b".into(), harness: String::new() }
+        Config { server: "https://box.example".into(), token: "t0ken".into(), model: "ollama/b".into(), harness: String::new(), sync: true }
     }
     #[test]
     fn opencode_has_provider_model_and_mcp() {
@@ -736,6 +822,16 @@ mod tests {
         assert_eq!(served_from(&json!({}), 8096), None);
         let (a, b) = (password(), password());
         assert!(a.len() == 32 && a != b && a.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+    #[test]
+    fn resume_is_opencodes_session() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(opencode_resume(&v(&["-r", "ses_1"])).unwrap(), v(&["--session", "ses_1"]));
+        assert_eq!(opencode_resume(&v(&["--resume=ses_2", "proj"])).unwrap(), v(&["--session", "ses_2", "proj"]));
+        assert_eq!(opencode_resume(&v(&["-c", "run", "hi"])).unwrap(), v(&["-c", "run", "hi"]), "-c is OpenCode's own");
+        for bad in [&["-r"][..], &["-r", "--auto"], &["--resume="]] {
+            assert!(opencode_resume(&v(bad)).unwrap_err().contains("askcat session list"), "{bad:?}");
+        }
     }
     #[test]
     fn harness_names() {

@@ -111,16 +111,29 @@ try:
         wait(page, "document.querySelector('#model')?.textContent.trim() === 'm'")
         return page
     def shot(page, name): SHOTS and page.screenshot(path=str(SHOTS / name))
-    def ask(page, words): page.fill('#ask', words); page.keyboard.press('Enter')
+    # (a phone, held in a finger: Enter is a new line there, and Send sends, as in test_app)
+    PHONE = "matchMedia('(pointer: coarse)').matches && matchMedia('(max-width: 599px), (max-height: 499px)').matches"
+    def ask(page, words):
+        page.fill('#ask', words)
+        if page.evaluate(PHONE): page.click('#send')
+        else: page.keyboard.press('Enter')
     def allow(page, tool, say='once'):
         card = page.locator(f'[data-ask={tool}]'); card.wait_for(); what = card.locator('[data-ask-what]').inner_text(); b = card.locator(f'[data-say={say}]:not([disabled])'); b.wait_for(); return card, what, b
     def done(page): page.locator('#stop').wait_for(state='detached')
-    SAID = "(w) => [...document.querySelectorAll('[data-sonner-toast]')].some((e) => e.textContent.includes(w))"  # (what the workspace's button says once pressed)
+    SAID = "(w) => [...document.querySelectorAll('[data-sonner-toast]')].some((e) => e.textContent.includes(w))"
+    STATE = lambda page: page.locator('#work').get_attribute('data-work-state')
+    def menu(page):
+        """The open menu's heading line (or None), and its two choices: name, checked, disabled"""
+        page.locator('[role=menu][data-state=open]').wait_for(); m = page.locator('[role=menu][data-state=open]')
+        heads = m.locator('div[data-tip-cut]').all_inner_texts()
+        items = [(e.inner_text().strip(), e.get_attribute('aria-checked') == 'true', e.get_attribute('data-disabled') is not None) for e in m.locator('[role=menuitemradio]').all()]
+        return (heads[0] if heads else None), items
 
     # ---------- the admin: no sandbox, why, and what mends it; then it works, and who may ----------
     A = browse()
-    A.locator('#work').wait_for(); check(A.locator('#work').get_attribute('title') == 'Workspace' and A.locator('#work').get_attribute('aria-label') == 'Workspace', "the workspace's button: its name alone, nothing of what's chosen")
-    A.click('#work'); wait(A, f"({SAID})('no sandbox')"); check('run code' not in A.locator('[data-sonner-toast]').last.inner_text(), "no sandbox: pressed, the switch says so, and not that it runs code"); A.click('#work'); wait(A, "document.querySelector('#work').getAttribute('aria-checked') === 'false'")
+    A.locator('#work').wait_for(); check(A.locator('#work').get_attribute('title') == 'Workspace' and A.locator('#work').get_attribute('aria-label') == 'Workspace: Off' and STATE(A) == 'off', "the workspace's button: its name, and what's chosen said to a screen reader")
+    A.click('#work'); head, items = menu(A); check(head == 'Can’t run code here' and items == [('On', False, False), ('Off', True, False)], f'no sandbox: pressed, a menu: On, Off (checked), and one short line that code can’t run here ({head!r}, {items})')
+    check('no sandbox' in (A.locator('[role=menuitemradio]', has_text='On').get_attribute('title') or ''), 'the whole why, told as the pointer rests on On'); A.wait_for_timeout(300); shot(A, 'work-menu-norun.png'); A.keyboard.press('Escape'); A.locator('[role=menu]').wait_for(state='detached'); check(STATE(A) == 'off' and A.locator('[data-sonner-toast]').count() == 0, 'shut: nothing chosen, no toast')
     A.click('#side-settings'); A.click('#open-server'); A.wait_for_selector('#server')
     S = A.locator('#code-server'); S.wait_for(); S.scroll_into_view_if_needed()
     check('AppArmor' in S.locator('#sandbox-state').inner_text() and S.locator('#sandbox-fix').inner_text().startswith('sudo apparmor_parser') and S.locator('#code-accounts').count() == 0, 'no sandbox: why, and the one command; nobody can be let run code')
@@ -131,13 +144,21 @@ try:
     row.locator('[role=checkbox]').first.click()
     S.locator('[data-code-account=boss] [role=checkbox][aria-checked=true]').first.wait_for(); check(next(a for a in boss.get('/api/askcat/admin').json()['accounts'])['run'] is True, 'and on as they do'); S.scroll_into_view_if_needed(); shot(A, 'code-works.png')
     A.keyboard.press('Escape'); A.locator('#server').wait_for(state='detached'); A.keyboard.press('Escape'); A.locator('[role=dialog]').wait_for(state='detached')
-    A.click('#work'); A.click('#work'); wait(A, f"({SAID})('and run code')"); check(A.locator('#work').get_attribute('aria-checked') == 'false' and A.locator('#work').get_attribute('title') == 'Workspace', 'allowed: pressed, it says it runs code; the button still says only its name')
+    A.click('#work'); head, items = menu(A); check(head is None and items == [('On', False, False), ('Off', True, False)] and A.locator('[role=menuitemradio]', has_text='On').get_attribute('title') is None, f'allowed: the menu has no line of its own, only On and Off ({head!r})'); A.keyboard.press('Escape'); A.locator('[role=menu]').wait_for(state='detached')
 
     # ---------- an ordinary chat has none of it ----------
     ask(A, 'chart'); A.locator('[data-answer]').wait_for(); done(A); names = {t['function']['name'] for t in Model.last.get('tools') or []}; check({'web_search', 'read_page', 'show_chart'} <= names and not names & {'list_files', 'read_file', 'write_file', 'edit_file', 'delete_file', 'run', 'install_packages', 'rename_chat', 'set_summary', 'add_note'} and A.locator('[data-work]').count() == 0, 'an ordinary chat: no tools of a workspace')
     # ---------- on: the cards, the steps, the picture, the files ----------
     A.click('#new-chat'); wait(A, "!document.querySelector('[data-answer]')")
-    sw = A.locator('#work'); check(sw.get_attribute('aria-checked') == 'false', 'the switch: off for a new chat'); sw.click(); check(sw.get_attribute('aria-checked') == 'true' and A.locator('#mode').count() == 1, 'on; and what it may do by itself is there to choose')
+    check(STATE(A) == 'off', 'the button: off for a new chat'); A.click('#ask'); A.click('#work'); A.get_by_role('menuitemradio', name='On', exact=True).click(); A.locator('[role=menu]').wait_for(state='detached')
+    check(STATE(A) == 'on' and 'bg-selected' in A.locator('#work').get_attribute('class') and A.locator('#work').get_attribute('aria-label') == 'Workspace: On' and A.locator('#mode').count() == 1, 'On chosen: the button lit; and what it may do by itself is there to choose')
+    wait(A, "document.activeElement?.id === 'ask'"); check(not A.evaluate(f"({SAID})('Workspace')"), 'no toast; the caret back in the message box, as with the menus beside it')
+    A.click('#work'); head, items = menu(A); check(items == [('On', True, False), ('Off', False, False)], 'the menu again: On checked'); ON_OFF = "() => document.activeElement?.getAttribute('role') === 'menuitemradio' ? document.activeElement.textContent : ''"
+    for _ in range(3):
+        A.keyboard.press('ArrowDown'); A.wait_for_timeout(50)
+        if A.evaluate(ON_OFF) == 'Off': break
+    A.keyboard.press('Enter'); A.locator('[role=menu]').wait_for(state='detached'); check(STATE(A) == 'off', f'Off, by the keys ({STATE(A)})')
+    A.locator('#work').focus(); A.keyboard.press('Enter'); menu(A); wait(A, "document.activeElement?.getAttribute('role') === 'menuitemradio' && document.activeElement.textContent === 'On'"); A.keyboard.press('Enter'); A.locator('[role=menu]').wait_for(state='detached'); check(STATE(A) == 'on', 'and On again, the menu opened by a key too: its first choice in the focus')
     check(A.locator('#mode').get_attribute('title') == 'Permissions' and A.locator('#mode').get_attribute('aria-label') == 'Permissions', "the permissions' button: its name alone, not the mode chosen")
     A.click('#mode'); A.get_by_text('All by itself').wait_for(); check(A.locator('[role=menuitemradio][aria-checked=true]').inner_text() == {'ask': 'Ask each time', 'read': 'Read by itself', 'plan': 'Plan only', 'all': 'All by itself'}[A.locator('#mode').get_attribute('data-mode')], '"All by itself" can be chosen now; the one chosen is seen in the menu'); A.keyboard.press('Escape')
     A.click('#mode'); A.get_by_role('menuitemradio', name='Ask each time', exact=True).click()
@@ -147,10 +168,11 @@ try:
     done(A); A.locator('[data-work=folded]').wait_for(); pic = A.locator('[data-answer] [data-picture]'); pic.wait_for(); wait(A, "document.querySelector('[data-answer] [data-picture] img')?.naturalWidth === 120")
     check(True, 'the picture it made is in the answer'); check(A.locator('[data-work-files] [data-file="numbers.csv"]').count() == 1 and A.locator('[data-work-files] [data-file="draw.py"]').count() == 1, 'and the other files, as chips')
     check(A.locator('[data-work-step]').count() == 0 and '2 steps' in A.locator('[data-work-toggle]').inner_text(), 'folded after'); shot(A, 'done.png')
-    with A.context.expect_page() as got: A.locator('[data-work-files] [data-file="numbers.csv"] button').first.click()
-    check(True, 'a chip opens or downloads its file'); got.value.close()
+    A.locator('[data-work-files] [data-file="numbers.csv"] button').first.click(); view = A.locator('#file-view[data-file-view=table]'); view.wait_for(); view.locator('[data-file-table] tr td').first.wait_for()
+    rows = [r.locator('td').all_inner_texts() for r in view.locator('[data-file-table] tr').all()]; check(rows == [['a', 'b'], ['1', '2']], f'a chip opens its file here: the CSV as a table ({rows})')
+    A.keyboard.press('Escape'); view.wait_for(state='detached')
     A.click('[data-work-toggle]'); A.locator('[data-work-step=run] button[aria-expanded]').click(); check('drawn' in A.locator('[data-work-step=run] [data-work-out]').inner_text(), 'unfolded: what the program said'); shot(A, 'unfolded.png')
-    A.reload(); A.locator('[data-work=folded]').wait_for(); wait(A, "document.querySelector('[data-answer] [data-picture] img')?.naturalWidth === 120"); check(A.locator('#work').get_attribute('aria-checked') == 'true' and A.locator('[data-work-files] [data-file]').count() == 2, 'the same after a reload')
+    A.reload(); A.locator('[data-work=folded]').wait_for(); wait(A, "document.querySelector('[data-answer] [data-picture] img')?.naturalWidth === 120"); check(STATE(A) == 'on' and A.locator('[data-work-files] [data-file]').count() == 2, 'the same after a reload')
     # ---------- reads by itself: it writes here by itself too; the run's card names what it may run; a step taken back ----------
     A.click('#mode'); A.get_by_role('menuitemradio', name='Read by itself', exact=True).click()
     ask(A, 'once more'); card, what, b = allow(A, 'run'); check([x.strip() for x in card.locator('[data-ask-also] button').all_inner_texts()] == ['draw.py'], 'written without asking, and named on the card of what may run it'); shot(A, 'card-unseen.png')
@@ -163,7 +185,7 @@ try:
     check('numpy' in pk.locator('[data-package=numpi] [data-like]').inner_text() and pk.locator('[data-package=idna] [data-like]').count() == 0 and pk.locator('[data-package=idna] a').get_attribute('href') == 'https://pypi.org/project/idna/', 'one a letter off a well-known one is marked; each can be looked at'); shot(A, 'card-packages.png'); b.click(); done(A); check(A.locator('[data-work-step=install_packages]').count() == 0, 'refused: not done')
     A.click('#mode'); A.get_by_role('menuitemradio', name='All by itself', exact=True).click(); ask(A, 'install, please'); card, what, b = allow(A, 'install_packages'); check(True, 'in "All by itself" too'); b.click(); done(A); A.locator('[data-work-toggle]').last.click(); A.locator('[data-work-step=install_packages] button[aria-expanded]').last.click(); check('helper==2.0' in A.locator('[data-work-step=install_packages] [data-work-out]').last.inner_text(), 'the step shows what was installed')
     ask(A, 'install again'); done(A); check(A.locator('[data-ask]').count() == 0, 'allowed once: not asked again')
-    A.click('#side-settings'); L = A.locator('#allowed-packages'); L.wait_for(); check([x.get_attribute('data-package') for x in L.locator('[data-package]').all()] == ['idna', 'numpi'], 'Settings: those allowed'); L.scroll_into_view_if_needed(); shot(A, 'packages-settings.png'); L.locator('[data-package=numpi] button').click(); L.locator('[data-package=numpi]').wait_for(state='detached'); check(L.locator('[data-package=idna]').count() == 1, 'one taken off'); A.click('#packages-clear'); L.wait_for(state='detached'); check(True, 'and all')
+    A.click('#side-settings'); A.click('#settings-tab-tools'); L = A.locator('#pane-tools #allowed-packages'); L.wait_for(); L.locator('[data-package=numpi]').wait_for(); check([x.get_attribute('data-package') for x in L.locator('[data-package]').all()] == ['idna', 'numpi'], 'Settings: those allowed'); L.scroll_into_view_if_needed(); shot(A, 'packages-settings.png'); L.locator('[data-package=numpi] button').click(); L.locator('[data-package=numpi]').wait_for(state='detached'); check(L.locator('[data-package=idna]').count() == 1, 'one taken off'); A.click('#packages-clear'); L.wait_for(state='detached'); check(True, 'and all')
     A.keyboard.press('Escape'); A.locator('[role=dialog]').wait_for(state='detached'); A.click('#mode'); A.get_by_role('menuitemradio', name='Ask each time', exact=True).click()
     ask(A, 'fail'); allow(A, 'run')[2].click(); done(A); A.locator('[data-work=folded]').last.wait_for(); check('the last one failed' in A.locator('[data-work-toggle]').last.inner_text(), 'a program that fails is said to')
     # ---------- deleted for good, a chat with no file of its own: the server is told, and clears its workspace away at once (not an hour later, by its tidy) ----------
@@ -174,16 +196,20 @@ try:
     while not top_() and time.monotonic() < end: time.sleep(0.05)
     check(top_() == 1, 'deleted for good: its workspace in the trash, at once'); A.locator('#trash').get_by_role('button', name='Close').last.click(); A.locator('#trash').wait_for(state='detached')
     # ---------- a temporary chat has none ----------
-    A.click('#new-chat'); wait(A, "!document.querySelector('[data-answer]')"); check(A.locator('#work').get_attribute('aria-checked') == 'false', 'the next new chat: off again')
-    A.click('#temp-chat'); wait(A, "document.querySelector('#work')?.getAttribute('aria-disabled') === 'true'"); A.locator('#work').click(force=True); wait(A, f"({SAID})('A temporary chat has no workspace')"); check(A.locator('#work').get_attribute('aria-checked') == 'false' and A.locator('#work').get_attribute('title') == 'Workspace', 'a temporary chat: it can not be turned on; why, once pressed')
+    A.click('#new-chat'); wait(A, "!document.querySelector('[data-answer]')"); check(STATE(A) == 'off', 'the next new chat: off again')
+    A.click('#temp-chat'); wait(A, "document.querySelector('#work')?.getAttribute('data-work-state') === 'unable'"); A.click('#work'); head, items = menu(A); check(head == 'Not in a temporary chat' and items == [('On', False, True), ('Off', True, True)], f'a temporary chat: pressed, its one short reason, and neither to be chosen ({head!r}, {items})'); A.wait_for_timeout(300); shot(A, 'work-menu-temp.png')
+    A.keyboard.press('Escape'); A.locator('[role=menu]').wait_for(state='detached'); check(STATE(A) == 'unable' and A.locator('#work').get_attribute('aria-label') == 'Workspace: Off', f"still not on ({STATE(A)}, {A.locator('#work').get_attribute('aria-label')!r})"); check(not A.evaluate(f"({SAID})('temporary')"), f"no toast ({A.locator('[data-sonner-toast]').all_inner_texts()})")
     # ---------- Korean, dark, a phone: nothing pushed out of the row ----------
     K = browse('ko-KR', 'dark', (360, 740), True); K.evaluate("document.querySelector('[data-chat]')?.click()")
     over = lambda pg: pg.evaluate("(() => { const r = document.querySelector('#composer-row'); return [...r.querySelectorAll('button')].some((b) => b.getBoundingClientRect().right > r.getBoundingClientRect().right + 1) })()")
-    check(K.locator('#work').count() == 0, 'a phone: the switch gives way to the word Reasoning, into the menu beside it'); check(K.locator('#mode').get_attribute('title') == '권한' and K.locator('#mode').get_attribute('aria-label') == '권한', 'in Korean: 권한, its name alone'); K.click('#mode'); K.get_by_text('작업 공간 켜기').click(); check(not over(K), 'a phone: the row holds it'); K.click('#mode'); K.get_by_role('menuitemradio', name='읽기는 자동').click(); ask(K, 'draw a chart'); card, what, b = allow(K, 'run'); check('이 명령을 실행할까요?' in card.inner_text() and '묻지 않고 실행해요' in card.inner_text(), 'in Korean'); shot(K, 'phone-card.png'); b.click(); done(K); K.locator('[data-answer] [data-picture]').last.wait_for(); check(not over(K), 'and after'); shot(K, 'phone-done.png')
+    check(K.locator('#work').count() == 0, 'a phone: the switch gives way to the word Reasoning, into the menu beside it'); check(K.locator('#mode').get_attribute('title') == '권한' and K.locator('#mode').get_attribute('aria-label') == '권한', 'in Korean: 권한, its name alone'); tick = lambda page, name: page.locator('[role=menu][data-state=open]').get_by_role('menuitemradio', name=name, exact=True).locator('svg').count() > 0
+    K.click('#mode'); check(K.get_by_text('작업 공간', exact=True).count() == 1 and tick(K, '끄기') and not tick(K, '켜기') and K.get_by_role('menuitemradio', name='켜기', exact=True).count() == 1, 'tucked into the permissions menu: under 작업 공간, 켜기 and 끄기, a tick before 끄기'); shot(K, 'work-tucked.png')
+    K.get_by_role('menuitemradio', name='켜기', exact=True).click(); check(not over(K) and not K.evaluate(f"({SAID})('작업 공간')"), 'a phone: the row holds it; no toast'); K.click('#mode'); K.get_by_role('menuitemradio', name='읽기는 자동').click(); ask(K, 'draw a chart'); card, what, b = allow(K, 'run'); check('이 명령을 실행할까요?' in card.inner_text() and '묻지 않고 실행해요' in card.inner_text(), 'in Korean'); shot(K, 'phone-card.png'); b.click(); done(K); K.locator('[data-answer] [data-picture]').last.wait_for(); check(not over(K), 'and after'); shot(K, 'phone-done.png')
     check(K.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'nothing wider than the phone')
     # (the narrowest, with an answer on its way and something typed: the switch gives way first, into the menu beside it; nothing is pushed out)
     K.set_viewport_size({'width': 320, 'height': 700}); ask(K, 'draw a chart'); allow(K, 'run'); K.fill('#ask', '다음'); K.locator('#send').wait_for(); K.locator('#work').wait_for(state='detached'); wait(K, "!(() => { const r = document.querySelector('#composer-row').getBoundingClientRect(); return [...document.querySelectorAll('#composer-row button')].some((b) => b.getBoundingClientRect().right > r.right + 1) })()"); check(True, 'at 320: all of the row in sight'); shot(K, 'phone-320.png')
-    K.click('#mode'); K.get_by_text('작업 공간 끄기').click(); wait(K, "!document.querySelector('[role=menu]') && document.activeElement?.id === 'ask'"); K.keyboard.type('!'); check(K.locator('#ask').input_value() == '다음!', 'the switch used from the menu while typing: the caret is in the message box again'); check(K.locator('#work').count() == 0, 'and the workspace is turned off from the menu'); K.click('#mode'); K.get_by_text('작업 공간 켜기').wait_for(); check(True, 'and on'); K.keyboard.press('Escape'); K.locator('#stop').click(); done(K)
+    K.click('#mode'); check(tick(K, '켜기') and not tick(K, '끄기'), 'tucked: the tick before 켜기 now'); K.get_by_role('menuitemradio', name='끄기', exact=True).click(); wait(K, "!document.querySelector('[role=menu]') && document.activeElement?.id === 'ask'"); K.keyboard.type('!'); check(K.locator('#ask').input_value() == '다음!', 'the switch used from the menu while typing: the caret is in the message box again'); check(K.locator('#work').count() == 0, 'and the workspace is turned off from the menu'); K.click('#mode'); K.get_by_role('menuitemradio', name='켜기', exact=True).wait_for(); check(tick(K, '끄기'), 'and to be turned on again'); K.keyboard.press('Escape'); K.locator('#stop').click(); done(K)
+    K.click('#temp-chat'); wait(K, "!document.querySelector('[data-answer]')"); check(K.locator('#work').count() == 0, 'a temporary chat on the phone: tucked too'); K.click('#mode'); K.get_by_text('작업 공간 · 임시 채팅에서는 쓸 수 없어요', exact=True).wait_for(); dis = [K.get_by_role('menuitemradio', name=x, exact=True).get_attribute('data-disabled') is not None for x in ('켜기', '끄기')]; check(dis == [True, True], f'tucked, a temporary chat: the one reason in its heading, neither to be chosen ({dis})'); K.keyboard.press('Escape')
     browser.close(); p.stop(); p = None
 finally:
     if p: p.stop()

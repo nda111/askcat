@@ -5,6 +5,9 @@ gets them; askcat asks those sites from the server (public https only, as every 
 Each found model comes with its variants: what Ollama pulls, its size, and whether it fits this server (its GPU's memory, else its
 memory: a model's file and about a fifth more for what it works with).
 
+Before one is opened, its row says the best any of its variants does here (best: 'gpu', 'ram', 'no', 'none' when it has nothing to
+pull, '' unknown), asked for the found ones together after they're shown (bests), so a search answers as fast as before.
+
 Each source is asked by itself (the page asks them at the same time, and shows whichever answers first); SOURCES is all there is to add
 another. What was found is kept a short while, the popular ones some hours."""
 import asyncio
@@ -101,7 +104,7 @@ async def ollama_popular(client) -> list[dict]:
 
     async def size(m):
         try:
-            got = await ollama_variants(client, m['id'])
+            got = await _variants(client, 'ollama', m['id'])
         except LibraryError:
             return 0
         return next((v['size'] for v in got if v['label'] == 'latest'), 0)
@@ -182,6 +185,7 @@ def fit(size: int, mem: dict) -> str:
 SOURCES = {'ollama': (ollama_search, ollama_variants), 'hf': (hf_search, hf_variants)}
 KEPT, KEPT_POPULAR, KEPT_MOST = 600.0, 6 * 3600.0, 200  # (seconds; searches kept)
 _found: dict[tuple[str, str], tuple[float, list]] = {}
+_variants_kept: dict[tuple[str, str], tuple[float, list]] = {}  # ((source, id): when, its variants)
 _popular: list = [0.0, []]  # (when, what)
 _asking = asyncio.Lock()
 
@@ -201,7 +205,8 @@ async def search(source: str, q: str) -> list[dict]:
 
 
 async def popular() -> list[dict]:
-    """The most popular models, with whether each fits here. The source away: the list as it was last, or none (asked again in a minute)"""
+    """The most popular models, with whether each fits here (its size and fit: as it's pulled by its name alone; best: of all its
+    variants). The source away: the list as it was last, or none (asked again in a minute)"""
     async with _asking:
         if time.monotonic() - _popular[0] > KEPT_POPULAR or not _popular[0]:
             try:
@@ -211,11 +216,53 @@ async def popular() -> list[dict]:
             except LibraryError:
                 _popular[0] = time.monotonic() - KEPT_POPULAR + 60
     mem = await asyncio.to_thread(memory)
-    return [{**m, 'fit': fit(m['size'], mem)} for m in _popular[1]]
+    best = await bests('ollama', [m['id'] for m in _popular[1]], mem)
+    return [{**m, 'fit': fit(m['size'], mem), 'best': best.get(m['id'], '')} for m in _popular[1]]
+
+
+async def _variants(client, source: str, id: str) -> list[dict]:
+    """A model's variants as its source says (kept as long as a search; a source that fails isn't kept)"""
+    key, now = (source, id), time.monotonic()
+    hit = _variants_kept.get(key)
+    if hit and now - hit[0] < KEPT:
+        return hit[1]
+    got = await SOURCES[source][1](client, id)
+    _variants_kept.pop(key, None)
+    while len(_variants_kept) >= KEPT_MOST:
+        _variants_kept.pop(next(iter(_variants_kept)))
+    _variants_kept[key] = (now, got)
+    return got
 
 
 async def variants(source: str, id: str) -> list[dict]:
     mem = await asyncio.to_thread(memory)
     async with net.public_client() as c:
-        got = await SOURCES[source][1](c, id)
+        got = await _variants(c, source, id)
     return [{**v, 'fit': fit(v['size'], mem)} for v in got]
+
+
+def best(got: list[dict], mem: dict) -> str:
+    """The best any variant does here: 'gpu', then 'ram'; 'no' when every one is too big; 'none' when there's nothing to pull; '' when
+    some can't be told (their size unknown) and none fits"""
+    if not got:
+        return 'none'
+    fits = {fit(v['size'], mem) for v in got}
+    return 'gpu' if 'gpu' in fits else 'ram' if 'ram' in fits else 'no' if fits == {'no'} else ''
+
+
+BESTS_MOST, BESTS_AT_ONCE = 20, 4  # (models asked of in one go; their sources asked at the same time)
+
+
+async def bests(source: str, ids: list[str], mem: dict | None = None) -> dict[str, str]:
+    """Each model's best (above), a few asked at a time; one whose variants couldn't be had: '' (unknown, not 'no')"""
+    mem = mem or await asyncio.to_thread(memory)
+    ids = list(dict.fromkeys(ids))[:BESTS_MOST]
+    room = asyncio.Semaphore(BESTS_AT_ONCE)
+    async with net.public_client() as c:
+        async def one(id):
+            async with room:
+                try:
+                    return best(await _variants(c, source, id), mem)
+                except LibraryError:
+                    return ''
+        return dict(zip(ids, await asyncio.gather(*map(one, ids))))

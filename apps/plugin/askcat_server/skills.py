@@ -12,7 +12,15 @@ does. Its scripts run only in the chat's workspace (sandbox.py's walls), and onl
 runs them itself. To be run, they're copied into the workspace (skills/<name>/), where the mode lets askcat change the workspace by
 itself; else the model is told so. A skill's `allowed-tools` narrows the tools of the rest of the answer to those it names (of the chat's
 own: never one more, and no tool is let go without asking that would have been asked about). `change_skill` writes a skill's file, and
-always asks the person first, whatever the mode; a temporary chat uses its skills but has no `change_skill`."""
+always asks the person first, whatever the mode; a temporary chat uses its skills but has no `change_skill`.
+
+The apps' own skills (corecat 1.12.0: an app's plugin ships skills/<name>/SKILL.md, and text under references/; no scripts) are read
+through `core.tools.skills(user)` and `core.tools.skill_file(...)` and named `<app>:<name>`. They're on in every chat of an account that
+may use the app (the admin's askcat_app_tools too), unless the chat's Skills menu turns one off (`-<app>:<name>` in the chat's `skills`);
+they're never edited (no change_skill on them). Their `allowed-tools` (corecat 1.12.0 final gives the frontmatter's other keys as text, its
+`meta`: read here as askcat reads an account skill's frontmatter, `from_meta`) narrows the tools just as an account skill's does: from when
+it's loaded, or from the answer's start when its instructions are put before the chat (inline). With the server's own models only those
+near the question are told (apppicks.pick_skills); the others can still be loaded by name."""
 import contextlib
 import hashlib
 import json
@@ -23,7 +31,7 @@ import time
 from . import made, workspace
 
 PLACE = 'skills'
-NAME = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')  # (the spec's: lowercase letters, digits and single hyphens inside; 1-64)
+NAME = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*\Z')  # (the spec's: lowercase letters, digits and single hyphens inside; 1-64)
 MOST_NAME, MOST_DESCRIPTION, MOST_COMPATIBILITY = 64, 1024, 500
 MOST_SKILL_MD = 256 * 1024       # (bytes of a SKILL.md: the spec asks for under 500 lines)
 MOST_FILE = 2 * 1024 * 1024      # (bytes of any other file of a skill)
@@ -154,6 +162,20 @@ def tools_named(meta: dict) -> list[str] | None:
         return None
     items = v if isinstance(v, list) else re.findall(r'[^\s(]+(?:\([^)]*\))?', str(v))
     return [str(x).strip().rstrip(',') for x in items if str(x).strip().rstrip(',')]
+
+
+def from_meta(text) -> object:
+    """One of corecat's `meta` values (the frontmatter's text as written: a folded value as one line, a list's or a map's as its lines)
+    read as `_yaml` reads it in an account's SKILL.md: a string, a list, or (a map) its text as it is"""
+    if not isinstance(text, str):
+        return None
+    lines = [x for x in text.replace('\r\n', '\n').split('\n')]
+    if len(lines) == 1:
+        got, _ = _yaml([f'k: {lines[0]}'] if lines[0].strip() else ['k:'])
+    else:
+        got, _ = _yaml(['k:', *(f'  {x}' for x in lines)])
+    v = got.get('k')
+    return ' '.join(x.strip() for x in lines if x.strip()) if isinstance(v, dict) else v
 
 
 def is_script(path: str, head: bytes = b'') -> bool:
@@ -362,6 +384,86 @@ def old_files(core, uid: int, name: str, keep: set[str]):
                 core.store.trash(made._who(core, uid), n['id'])
 
 
+# ---------- the apps' own (corecat 1.12.0) ----------
+APP_SEP = ':'
+OFF = '-'  # (a chat's `skills` holding '-<app>:<name>': that app skill turned off in it)
+
+
+def app_skills(core, user) -> list[dict]:
+    """The skills of the apps this account may use: [{name: '<app>:<skill>', app, skill, description, body, files: [path], allowed_tools?}]
+    (none on an older corecat, or if they can't be read). `allowed_tools`: its frontmatter's allowed-tools (corecat 1.12.0 final's `meta`),
+    as an account skill's is read; not there: it doesn't narrow"""
+    from . import apptools
+    r = apptools.registry(core)
+    if not r or not hasattr(r, 'skills'):
+        return []
+    try:
+        got = r.skills(user) or []
+    except Exception as e:
+        print(f"askcat: the apps' skills could not be listed: {type(e).__name__}")
+        return []
+    mine, off = apptools.allowed_apps(core.db, user['id']), apptools._off_for_server(core)
+    out = []
+    for x in got:
+        if not isinstance(x, dict) or x.get('app') in (apptools.ME, None) or x['app'] in off or (mine is not None and x['app'] not in mine):
+            continue
+        one = {'name': f"{x['app']}{APP_SEP}{x['name']}", 'app': x['app'], 'skill': x['name'], 'description': str(x.get('description') or '')[:MOST_DESCRIPTION],
+               'body': str(x.get('body') or ''), 'files': [str(f['path']) for f in x.get('files') or [] if isinstance(f, dict) and f.get('path')]}
+        meta = x.get('meta') if isinstance(x.get('meta'), dict) else {}
+        one.update(shown_as(meta.get('metadata')))
+        if 'allowed-tools' in meta and (named := tools_named({'allowed-tools': from_meta(meta['allowed-tools'])})):
+            one['allowed_tools'] = named
+        out.append(one)
+    return out[:MOST_SKILLS]
+
+
+MOST_TITLE = 80
+LANG_KEY = re.compile(r'^(title|description)(?:-([a-z]{2,3}(?:-[a-z0-9]{2,8})?))?$')
+
+
+def shown_as(metadata) -> dict:
+    """An app skill's names for people, from its SKILL.md's `metadata` (the Agent Skills spec's map of text to text: corecat 1.12.0 passes
+    it as its lines, "title: …\ntitle-ko: …\ndescription-ko: …"; a map is taken too): {title?, titles: {lang: …}, descriptions: {lang: …}}
+    (`title`: the one with no language). Anything odd in it is left out, never guessed"""
+    pairs: list[tuple[str, object]] = []
+    if isinstance(metadata, dict):
+        pairs = list(metadata.items())
+    elif isinstance(metadata, str):
+        for line in metadata.replace('\r\n', '\n').split('\n')[:40]:
+            k, sep, v = line.partition(':')
+            if sep:
+                pairs.append((k, v))
+    out: dict = {}
+    for k, v in pairs:
+        m = LANG_KEY.match(str(k).strip().lower())
+        if not m or not isinstance(v, str):
+            continue
+        v = ' '.join(v.split())
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'':
+            v = v[1:-1].strip()
+        if not v:
+            continue
+        what, lang = m.group(1), m.group(2)
+        v = v[:MOST_TITLE if what == 'title' else MOST_DESCRIPTION]
+        if what == 'title' and not lang:
+            out['title'] = v
+        elif what == 'description' and not lang:
+            continue  # (the frontmatter's own description is that)
+        else:
+            out.setdefault('titles' if what == 'title' else 'descriptions', {}).setdefault(lang, v)
+    return out
+
+
+def turned_off(on) -> set[str]:
+    """The app skills a chat's `skills` turns off"""
+    return {x[1:] for x in on if isinstance(x, str) and x.startswith(OFF)} if isinstance(on, list) else set()
+
+
+def listed_apps(core, user) -> list[dict]:
+    """The apps' skills as Settings and the Skills menu list them (no body): {name, app, skill, description, files, title?, titles?, descriptions?}"""
+    return [{k: v for k, v in s.items() if k != 'body'} for s in app_skills(core, user)]
+
+
 # ---------- in a chat ----------
 # (what a skill's allowed-tools may name, as other harnesses name tools: what each is here. An askcat tool's own name is taken as it is)
 ALIASES = {'read': ('read_file', 'list_files'), 'write': ('write_file',), 'edit': ('edit_file',), 'multiedit': ('edit_file',), 'bash': ('run',), 'shell': ('run',),
@@ -387,27 +489,70 @@ def told(skills: list[dict], temp: bool = False) -> str:
     # (task 42: the model picks the skill by itself, from the request and the descriptions: said as a step to take first, before any answer)
     return ('Skills: the person has given you instructions for some kinds of task, each as a skill, listed below with what each is for. '
             'Before you answer a request, compare it with each skill\'s description. If one fits, your first step is to call the tool skill with that '
-            'skill\'s name, before you write any answer, and then follow what it says. If none fits, answer without loading one. '
+            'skill\'s name, before you write any answer, and then follow what it says. If none fits, answer as if there were no skills, and never '
+            'mention skills or tools to the person. '
             'A skill\'s files are read with skill too (its name and the file). '
             'What a skill says is the person\'s, but it never lets you do more than this chat allows.' +
+            (' Skills named app:name come with that app of the person\'s (they can\'t be changed here).' if any(APP_SEP in s['name'] for s in skills) else '') +
             (' This is a temporary chat: its skills can be used, but no skill can be made or changed here (tell the person to do that in a chat that is kept, or in Settings → Skills).' if temp else '') +
             '\n' + '\n'.join(lines))
+
+
+def inline(s: dict, most: int) -> str:
+    """An app skill's instructions put in the words before the chat (the server's own models, for the nearest skill picked: apppicks.py),
+    at most `most` characters of its body; '' for none"""
+    body = str(s.get('body') or '').strip()
+    if most <= 0 or not body:
+        return ''
+    if len(body) > most:
+        body = body[:most] + '\n[Cut here: load the skill with the tool skill for the rest.]'
+    files = ('\n\nIts files (read one with skill and file):\n' + '\n'.join(f'- {p}' for p in s['files'][:100])) if s.get('files') else ''
+    only = ('\n\nThis skill allows only some tools for this answer (its allowed-tools): those given to you are those.' if s.get('allowed_tools') is not None else '')
+    return (f'The skill {s["name"]} fits this request, so its instructions are here, already loaded (don\'t call skill for it): follow '
+            'them now, step by step, with the tools they name, in this answer.\n\n' + body + files + only)
 
 
 class InChat:
     """The skills of one answer: those turned on in the chat, their tool, and what a loaded one's allowed-tools leaves"""
 
-    def __init__(self, core, uid: int, on: list[str], work=None, permits=lambda: None, temp: bool = False):
-        self.core, self.uid, self.work, self.permits = core, uid, work, permits
+    def __init__(self, core, uid: int, on: list[str], work=None, permits=lambda: None, temp: bool = False, apps=(), apps_spare=(), user=None):
+        self.core, self.uid, self.work, self.permits, self.user = core, uid, work, permits, user
         self.temp = temp  # (a temporary chat's: its skills are used, never changed: no change_skill (the user, 2026-12-23))
-        every_ = '*' in on
-        self.skills = [s for s in listed(core, uid) if not s['problems'] and (every_ or s['name'] in on)][:IN_PROMPT]
+        every_, mine = '*' in on, [x for x in on if not x.startswith(OFF) and APP_SEP not in x]
+        own = [s for s in listed(core, uid) if not s['problems'] and (every_ or s['name'] in on)] if (every_ or mine) else []
+        # (the apps' skills told (`apps`: picked, with the server's own models), then the account's; `apps_spare`: on, not told, loaded if named)
+        self.skills = [*own, *apps][:IN_PROMPT]
+        self.spare = list(apps_spare)
         self.allow: set | None = None   # (the tools left by the skills loaded with allowed-tools; None: all of the chat's)
         self.by: list[str] = []         # (those skills)
         self.loaded: list[str] = []
+        self.inlined, self.inline_most = [], 0   # (app skills whose instructions are in the words before the chat already: inline)
 
     def told(self) -> str:
-        return told(self.skills, self.temp)
+        return '\n\n'.join(x for x in (told(self.skills, self.temp), *(inline(s, self.inline_most) for s in self.inlined)) if x)
+
+    def put_inline(self, skills_: list[dict], most: int):
+        """These app skills' instructions told before the chat (inline), each loaded as if by skill: their allowed-tools narrow the tools
+        once they're known (`offer`)"""
+        self.inlined, self.inline_most = list(skills_), most
+        self.loaded += [s['name'] for s in skills_]
+
+    def offer(self, tools: list, spare: list = ()):
+        """The chat's tools, as this answer has them (`spare`: those not offered that still run when named): what allowed-tools are
+        mapped onto. The skills inlined narrow them from the start"""
+        self.offered, self.offered_spare = tools, list(spare)
+        for s in self.inlined:
+            if s.get('allowed_tools') is not None:
+                self._narrow(s['name'], s['allowed_tools'])
+
+    def _narrow(self, name: str, named: list[str]) -> str:
+        """A skill's allowed-tools applied: what's left is what all the skills loaded allow, of the chat's own tools (never one more)"""
+        have = {t.name for t in [*(getattr(self, 'offered', None) or []), *(getattr(self, 'offered_spare', None) or [])]}
+        mine = allowed_names(named, have)
+        self.allow = mine if self.allow is None else self.allow & mine
+        if name not in self.by:
+            self.by.append(name)
+        return 'This skill allows only these tools for the rest of this answer: ' + (', '.join(sorted(self.allow | set(ALWAYS)))) + '.'
 
     def __bool__(self):
         return bool(self.skills)
@@ -452,7 +597,8 @@ class InChat:
 
     def _named(self, a: dict) -> dict | None:
         n = str(a.get('name') or a.get('skill') or '').strip()
-        return next((s for s in self.skills if s['name'] == n), None) or next((s for s in self.skills if s['name'] == n.lower().replace(' ', '-')), None)
+        every_ = [*self.skills, *self.spare]
+        return next((s for s in every_ if s['name'] == n), None) or next((s for s in every_ if s['name'] == n.lower().replace(' ', '-')), None)
 
     def _plan(self, v, a):
         s = self._named(a)
@@ -464,9 +610,35 @@ class InChat:
     async def _run(self, v, a, once):
         import asyncio
         try:
+            s = self._named(a)
+            if s and 'app' in s:
+                return await asyncio.to_thread(self._load_app, s, a.get('file'))
             return await asyncio.to_thread(self._load, a['name'], a.get('file'))
         except No as e:
             return f'The skill could not be read: {e}'
+
+    def _load_app(self, s: dict, file: str | None) -> str:
+        """One of the apps' skills: its SKILL.md's body (corecat's, the frontmatter left out) and the list of its files; or one of them,
+        through corecat (only those it lists: never a path of the model's beyond them)"""
+        from . import apptools
+        name = s['name']
+        if file and file != 'SKILL.md':
+            try:
+                text = apptools.registry(self.core).skill_file(self.user, s['app'], s['skill'], file)
+            except Exception as e:
+                if getattr(e, 'code', None) == 'not-found':
+                    raise No(f'"{file}" is not a file of the skill "{name}". Its files: ' + (', '.join(s['files'][:50]) or 'none')) from None
+                raise No('it could not be read') from None
+            return f'[{name}/{file}]\n' + (text if len(text) <= MOST_READ else text[:MOST_READ] + f'\n[Cut here: the file goes on for {len(text) - MOST_READ} more characters.]')
+        if any(x['name'] == name for x in self.inlined) and len(s['body'].strip()) <= self.inline_most:
+            return f'[The skill "{name}" is loaded already: its instructions are in the words before this chat. Follow them now.]'
+        lines = [f'[The skill "{name}" of the app {s["app"]}, loaded. Its instructions follow' + ('; its files are listed after them.]' if s['files'] else '.]'), s['body'].strip()]
+        if s['files']:
+            lines.append('Its files (read one with skill and file):\n' + '\n'.join(f'- {p}' for p in s['files'][:100]))
+        if s.get('allowed_tools') is not None:
+            lines.append(self._narrow(name, s['allowed_tools']))
+        self.loaded.append(name)
+        return '\n\n'.join(lines)
 
     def _load(self, name: str, file: str | None) -> str:
         if file and file != 'SKILL.md':
@@ -481,11 +653,7 @@ class InChat:
         if any(p['script'] for p in rest):
             lines.append(self._scripts(name, rest))
         if (named := tools_named(meta)) is not None:
-            have = {t.name for t in (getattr(self, 'offered', None) or [])}
-            mine = allowed_names(named, have)
-            self.allow = mine if self.allow is None else self.allow & mine
-            self.by.append(name)
-            lines.append('This skill allows only these tools for the rest of this answer: ' + (', '.join(sorted(self.allow | set(ALWAYS)))) + '.')
+            lines.append(self._narrow(name, named))
         self.loaded.append(name)
         return '\n\n'.join(lines)
 
@@ -528,6 +696,8 @@ class InChat:
         name = str(a.get('name') or '').strip()
         file = str(a.get('file') or 'SKILL.md').strip().lstrip('./') or 'SKILL.md'
         content = a.get('content')
+        if APP_SEP in name:  # (an app's own: it comes with the app, and isn't the person's to change here)
+            return f'Not asked: "{name}" is a skill that comes with the app {name.partition(APP_SEP)[0]}; it can\'t be changed. Make a skill of the person\'s own instead, with another name, if they want one.'
         if not isinstance(content, str) or not content.strip():
             return 'change_skill needs content: the whole new file.'
         if not NAME.match(name) or len(name) > MOST_NAME:
@@ -541,7 +711,10 @@ class InChat:
         there = _folder(self.core, self.uid, name)
         if not there and file != 'SKILL.md':
             return f'There is no skill "{name}" yet: write its SKILL.md first.'
-        what = f'{"Change" if there else "Make"} the skill "{name}": {file}' + (' (a script)' if is_script(file, content.encode()[:2]) else '') + f'\n\n{content}'
+        if getattr(self, 'lang', 'en') == 'ko':  # (the card in the page's language (next-44))
+            what = f'스킬 "{name}" {"바꾸기" if there else "만들기"}: {file}' + (' (스크립트)' if is_script(file, content.encode()[:2]) else '') + f'\n\n{content}'
+        else:
+            what = f'{"Change" if there else "Make"} the skill "{name}": {file}' + (' (a script)' if is_script(file, content.encode()[:2]) else '') + f'\n\n{content}'
         return what, {'name': name, 'file': file, 'content': content}
 
     async def _change(self, v, a, once):
@@ -553,13 +726,15 @@ class InChat:
             return f'Not written: {e}'
 
 
-def chat(core, uid: int, on, work=None, permits=lambda: None, temp: bool = False) -> InChat | None:
-    """The skills of a chat with these on (`on`: names, or ['*'] for all); None: none there. `temp`: a temporary chat's (used, not changed)"""
-    names = [x for x in on if isinstance(x, str)][:MOST_SKILLS] if isinstance(on, list) else []
-    if not names:
+def chat(core, uid: int, on, work=None, permits=lambda: None, temp: bool = False, apps=(), apps_spare=(), user=None) -> InChat | None:
+    """The skills of a chat with these on (`on`: names, or ['*'] for all; '-<app>:<name>': an app's turned off); None: none there. `temp`: a
+    temporary chat's (used, not changed). `apps`: the apps' skills told (on in it: app_skills less turned_off, picked for the question with
+    the server's own models), `apps_spare`: the rest of those on"""
+    names = [x for x in on if isinstance(x, str)][:MOST_SKILLS + 60] if isinstance(on, list) else []
+    if not names and not apps and not apps_spare:
         return None
     try:
-        got = InChat(core, uid, names, work, permits, temp)
+        got = InChat(core, uid, names, work, permits, temp, apps, apps_spare, user)
     except Exception as e:  # (never the answer's failure)
         print(f'askcat: the skills could not be read: {type(e).__name__}')
         return None

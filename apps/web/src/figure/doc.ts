@@ -117,6 +117,8 @@ __askcat.fonts.then(() => __askcat3d(${safe(JSON.stringify(code).replace(/\u2028
 }
 
 /** An SVG with nothing in it that runs or reaches out: as it's drawn, and as a file of the person's, which is opened by itself, with no frame round it. (Read as SVG, so what comes out is SVG and nothing else) */
+/** (an address outside the SVG, however a style may name one: image-set(), or a quoted http(s) or //…) */
+const OUTSIDE = /image-set|["']\s*(https?:|\/\/)/i
 export function inert(svg: string): string {
   // (models often leave its namespace out: without it, it would be no SVG to this parser)
   const d = new DOMParser().parseFromString(/^\s*<svg\b[^>]*\sxmlns\s*=/i.test(svg) ? svg : svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"'), 'image/svg+xml')
@@ -126,10 +128,12 @@ export function inert(svg: string): string {
   for (const e of d.querySelectorAll('*')) {
     for (const a of [...e.attributes]) {
       const v = a.value.replace(/[\s\u0000-\u001f]/g, '').toLowerCase()
-      if (/^on/i.test(a.localName) || (/^(href|src)$/i.test(a.localName) && !/^(#|data:image\/(png|jpeg|webp|gif)[;,])/.test(v)) || (/url\(/.test(v) && !/^([^u]|u(?!rl\())*url\(["']?#/.test(v)) || (/^(animate|set)/.test(e.localName) && /^attributename$/i.test(a.localName) && /href|^on/.test(v))) e.removeAttributeNode(a)
+      if (/^on/i.test(a.localName) || (/^(href|src)$/i.test(a.localName) && !/^(#|data:image\/(png|jpeg|webp|gif)[;,])/.test(v)) || (/url\(/.test(v) && [...v.matchAll(/url\(["']?(.?)/g)].some((m) => m[1] !== '#')) || (/\\/.test(v) && /\(/.test(v)) || OUTSIDE.test(a.value) || (/^(animate|set)/.test(e.localName) && /^attributename$/i.test(a.localName) && /href|^on/.test(v))) e.removeAttributeNode(a)
     }
-    if (e.localName === 'style') e.textContent = (e.textContent ?? '').replace(/@import[^;]*;?/gi, '').replace(/url\(\s*["']?(?!#|data:)[^)]*\)/gi, 'none')
+    if (e.localName === 'style' && (OUTSIDE.test(e.textContent ?? '') || /\\/.test(e.textContent ?? ''))) e.textContent = '' // (an escape could spell anything)
+    if (e.localName === 'style') e.textContent = (e.textContent ?? '').replace(/\\/g, '').replace(/@import[^;]*;?/gi, '').replace(/url\(\s*["']?(?!#|data:)[^)]*\)/gi, 'none')
   }
   d.documentElement.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
   return new XMLSerializer().serializeToString(d.documentElement)
 }
+if (__TEST__) Object.assign(window, { __askcatInert: inert })

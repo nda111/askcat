@@ -4,7 +4,12 @@ rest was used up. Here the size is said with every request (`ctx`, always the sa
 prompt longer than that is refused (TooLong, with how long it is), for askcat to shorten it whole turns at a time.
 
 A Chat Completions request in, its chunks out, as every provider's: pictures and sounds (Ollama takes both as `images`), tools and
-their results, reasoning at a level or off, a schema for the answer, penalties, usage, why it ended."""
+their results, reasoning at a level or off, a schema for the answer, penalties, usage, why it ended.
+
+Reasoning at a level: Ollama takes "low", "medium" and "high" for gpt-oss only (LEVELED); every other model that thinks (gemma4, qwen3.5)
+only thinks or doesn't, and thought about as much at every level (tests/real_think_levels.py). For those, askcat keeps the level itself:
+thinking on, a line of the system's words for the level (HINT), and so many tokens of thinking at most (BUDGET). When they're used up the
+answer is asked again with thinking off, the thought so far given with it (NOTE), and goes on as one: the thought, then the answer."""
 import json
 import re
 
@@ -15,6 +20,41 @@ from .openai import OpenAI
 
 OPTIONS = ('temperature', 'top_p', 'seed', 'presence_penalty', 'frequency_penalty')
 TOO_LONG = re.compile(r'request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)|exceeds? .*context|context (length|size|window)', re.I)
+
+
+LEVELED = ('gpt-oss',)  # (models Ollama takes a level of reasoning for, by the start of their names; the rest: on or off)
+BUDGET = {'low': 512, 'medium': 2048, 'high': 8192}  # (tokens of thinking at most, for the others: tuned in tests/real_think_levels.py)
+HINT = {'low': 'Think briefly, a few short lines at most, then answer.',
+        'medium': 'Think the question through step by step before you answer.',
+        'high': 'Think carefully and at length: work through it step by step, weigh other readings and approaches, and check your work before you answer.'}
+NOTE = 'Your reasoning so far:\n\n{}\n\nNow write the answer for the person{}: one conclusion, the one your reasoning settles on, said once.'
+# (askcat's language hint at the end of the question ("[askcat: 답은 한국어로 …]", language.py): kept the last words, after the reasoning: put before
+# it, gemma4:e4b answered a Korean puzzle at low in English and with two conclusions, its English reasoning the last thing it read (task 57, 3))
+HINTED = re.compile(r'\n*\[askcat: [^\]]*\]\s*$')
+
+
+def noted(content: str, thought: str) -> str:
+    """The question with what was thought so far, for the answer asked again thinking off: in the question's language, askcat's hint kept last"""
+    m = HINTED.search(content or '')
+    head, hint = (content[:m.start()], m.group(0).strip()) if m else (content or '', '')
+    ko, latin = len(re.findall('[가-힣]', head)), len(re.findall('[A-Za-z]', head))
+    korean = bool(hint) and '한국어' in hint or (ko >= 4 and ko * 5 >= latin)  # (as language.letters: a Korean sentence around English terms)
+    note = NOTE.format(thought.strip(), ', in Korean' if korean else ', in the language of their question')
+    return '\n\n'.join(x for x in (head.rstrip(), note, hint) if x)
+
+
+def leveled(model: str) -> bool:
+    return str(model or '').rpartition('/')[2].lower().startswith(LEVELED)
+
+
+def budget(req: dict, ctx: int) -> int | None:
+    """The tokens of thinking askcat keeps a request to (None: it's off, or Ollama keeps the level itself). Never more than a quarter of
+    what the model reads at once, nor than three quarters of what it may write"""
+    effort = req.get('reasoning_effort')
+    if effort not in BUDGET or leveled(req.get('model')):
+        return None
+    most = req.get('max_completion_tokens') or req.get('max_tokens')
+    return max(64, min(BUDGET[effort], ctx // 4, int(most * 0.75) if most else BUDGET[effort]))
 
 
 class TooLong(ProviderError):
@@ -72,7 +112,12 @@ def translate(req: dict, ctx: int) -> dict:
         out['tools'] = req['tools']
     effort = req.get('reasoning_effort')
     if effort:
-        out['think'] = False if effort == 'none' else effort
+        out['think'] = False if effort == 'none' else effort if leveled(req['model']) or effort not in BUDGET else True
+    if effort in HINT and not leveled(req['model']):  # (the level, said: at the end of the system's words)
+        ms = out['messages']
+        i = next((i for i, m in enumerate(ms) if m['role'] == 'system'), None)
+        out['messages'] = [{**m, 'content': f"{m['content']}\n\n{HINT[effort]}" if m['content'] else HINT[effort]} if j == i else m for j, m in enumerate(ms)] if i is not None \
+            else [{'role': 'system', 'content': HINT[effort]}, *ms]
     f = req.get('response_format')
     if isinstance(f, dict) and f.get('type') == 'json_schema':
         out['format'] = (f.get('json_schema') or {}).get('schema') or 'json'
@@ -97,11 +142,12 @@ class Ollama(OpenAI):
         super().__init__(base, key, client, label)
         self.ctx = ctx
 
-    async def embed(self, model: str, texts: list[str]) -> tuple[list[list[float]], int]:
-        """Ollama's own /api/embed (a model it has; never pulled here: Ollama doesn't pull for /api/embed)"""
+    async def embed(self, model: str, texts: list[str], keep_alive: str | None = None) -> tuple[list[list[float]], int]:
+        """Ollama's own /api/embed (a model it has; never pulled here: Ollama doesn't pull for /api/embed). `keep_alive`: how long Ollama
+        keeps the model loaded after ("30s"; plugin.EMBED_KEEP: an embedding model isn't left in VRAM beside the chat model)"""
         at, self.base = self.base, self.base.removesuffix('/v1')
         try:
-            r = await self._send('POST', '/api/embed', json={'model': model, 'input': texts, 'truncate': True})
+            r = await self._send('POST', '/api/embed', json={'model': model, 'input': texts, 'truncate': True, **({'keep_alive': keep_alive} if keep_alive else {})})
         finally:
             self.base = at
         try:
@@ -113,11 +159,10 @@ class Ollama(OpenAI):
             raise ProviderError(502, f'{self.label} gave {len(vectors)} embeddings for {len(texts)} texts')
         return vectors, int(said.get('prompt_eval_count') or 0)
 
-    async def stream(self, req: dict):
-        body = translate(req, await self.ctx(req['model']))
+    async def _open(self, body: dict):
         at, self.base = self.base, self.base.removesuffix('/v1')
         try:
-            r = await self._stream('/api/chat', body, {})
+            return await self._stream('/api/chat', body, {})
         except ProviderError as e:
             m = TOO_LONG.search(e.message) if e.status in (400, 413, 502) else None
             if m:
@@ -125,33 +170,59 @@ class Ollama(OpenAI):
             raise (no_room(e.message) or e) from None
         finally:
             self.base = at
+
+    async def stream(self, req: dict):
+        ctx = await self.ctx(req['model'])
+        body, most = translate(req, ctx), budget(req, ctx)
+        r = await self._open(body)
         id, calls = new_id(), 0
+        thought, pieces, said, again = '', 0, False, False  # (the thinking so far, in pieces (a token each, as Ollama streams it); a word of the answer yet)
         try:
             yield chunk(id, req['model'], {'role': 'assistant', 'content': ''})
-            async for line in _lines(r, self.label):
+            while True:
+                cut = False
+                async for line in _lines(r, self.label):
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if d.get('error'):
+                        raise no_room(str(d['error'])) or ProviderError(502, f"{self.label}: {d['error']}")
+                    m = d.get('message') or {}
+                    if m.get('thinking'):
+                        thought, pieces = thought + m['thinking'], pieces + 1
+                    said = said or bool(m.get('content'))
+                    delta = {**({'content': m['content']} if m.get('content') else {}), **({'reasoning_content': m['thinking']} if m.get('thinking') else {})}
+                    if m.get('tool_calls'):
+                        delta['tool_calls'] = []
+                        for tc in m['tool_calls']:
+                            f = tc.get('function') or {}
+                            delta['tool_calls'].append({'index': calls, 'id': tc.get('id') or f'call_{new_id()[-12:]}', 'type': 'function',
+                                                        'function': {'name': f.get('name', ''), 'arguments': json.dumps(f.get('arguments') or {}, ensure_ascii=False)}})
+                            calls += 1
+                    if delta:
+                        yield chunk(id, req['model'], delta)
+                    if d.get('done'):
+                        why = d.get('done_reason')
+                        yield chunk(id, req['model'], finish='length' if why == 'length' else 'tool_calls' if calls else 'stop')
+                        p, c = d.get('prompt_eval_count') or 0, d.get('eval_count') or 0
+                        if again:  # (the thought was read with the second: told as written, not read)
+                            p, c = max(0, p - pieces), c + pieces
+                        yield chunk(id, req['model'], usage={'prompt_tokens': p, 'completion_tokens': c, 'total_tokens': p + c})
+                        return
+                    if most and not again and not said and not calls and pieces >= most:
+                        cut = True
+                        break
+                if not cut:
+                    raise ProviderError(502, f'{self.label} stopped in the middle of the answer')
+                # (thought enough for its level: asked again, thinking off, with what it thought; the answer goes on from there)
+                await r.aclose()
+                ms = body['messages']
+                ms = [*ms[:-1], {**ms[-1], 'content': noted(ms[-1]['content'], thought)}] if ms and ms[-1]['role'] == 'user' else [*ms, {'role': 'user', 'content': noted('', thought)}]
+                body, again = {**body, 'think': False, 'messages': ms}, True
                 try:
-                    d = json.loads(line)
-                except ValueError:
-                    continue
-                if d.get('error'):
-                    raise no_room(str(d['error'])) or ProviderError(502, f"{self.label}: {d['error']}")
-                m = d.get('message') or {}
-                delta = {**({'content': m['content']} if m.get('content') else {}), **({'reasoning_content': m['thinking']} if m.get('thinking') else {})}
-                if m.get('tool_calls'):
-                    delta['tool_calls'] = []
-                    for tc in m['tool_calls']:
-                        f = tc.get('function') or {}
-                        delta['tool_calls'].append({'index': calls, 'id': tc.get('id') or f'call_{new_id()[-12:]}', 'type': 'function',
-                                                    'function': {'name': f.get('name', ''), 'arguments': json.dumps(f.get('arguments') or {}, ensure_ascii=False)}})
-                        calls += 1
-                if delta:
-                    yield chunk(id, req['model'], delta)
-                if d.get('done'):
-                    why = d.get('done_reason')
-                    yield chunk(id, req['model'], finish='length' if why == 'length' else 'tool_calls' if calls else 'stop')
-                    p, c = d.get('prompt_eval_count') or 0, d.get('eval_count') or 0
-                    yield chunk(id, req['model'], usage={'prompt_tokens': p, 'completion_tokens': c, 'total_tokens': p + c})
-                    return
-            raise ProviderError(502, f'{self.label} stopped in the middle of the answer')
+                    r = await self._open(body)
+                except TooLong as e:  # (what's been told can't be taken back: never asked again, shorter, from the start)
+                    raise ProviderError(413, e.message, 'context_length_exceeded') from None
         finally:
             await r.aclose()

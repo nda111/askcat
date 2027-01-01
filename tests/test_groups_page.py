@@ -89,7 +89,7 @@ try:
     def close(page):
         for d in ('#server', '#settings'):
             if page.locator(d).count(): page.keyboard.press('Escape'); page.locator(d).wait_for(state='detached')
-    def settings(page): page.click('#side-settings'); page.wait_for_selector('#settings')
+    def settings(page): page.click('#side-settings'); page.wait_for_selector('#settings'); page.click('#settings-tab-models'); page.wait_for_selector('#pane-models')
     def server_settings(page): settings(page); page.click('#open-server'); page.wait_for_selector('#server')
 
     X = browse()
@@ -111,8 +111,8 @@ try:
 
     X.click('#model'); X.wait_for_timeout(300)
     menu = X.locator('[role=menu]').inner_text()
-    check('servers together' in menu and 'on pc2' in menu, f'the menu: the group, and the other server, each under its own heading')
-    X.get_by_role('menuitemradio', name='gemma4:e4b').nth(2).click(); X.wait_for_timeout(300)
+    check('gemma4:e4b · gemma4-e4b: servers together' in menu and 'gemma4:e4b · on pc2' in menu, f'the menu (corecat\'s, the windows\'): the group, and the other server, each said by its name ({menu!r})')
+    X.get_by_role('menuitemradio', name='gemma4:e4b · gemma4-e4b: servers together').click(); X.wait_for_timeout(300)
     ask(X, 'hello'); done(X)
     said = X.locator('#turns').inner_text(); check('I am alpha.' in said or 'I am beta.' in said, 'answered through the group')
     X.locator('#turns [data-info]').last.click(); card = X.locator('[data-info-card]'); card.wait_for()
@@ -126,8 +126,9 @@ try:
     check(X.locator('#turns').inner_text().count(f'I am {other}.') >= 2 and not X.locator('#turns [data-error]').count(), 'one gone: answered by the other, no error')
     server_settings(X); row = X.locator('[data-group="gemma4-e4b"]'); row.wait_for()
     X.wait_for_timeout(4500)  # (looked at again every few seconds)
-    m = row.locator(f'[data-member={by}]').inner_text()
+    m = row.locator(f'[data-member={by}]').inner_text(); seen_out = time.time()
     check(row.locator(f'[data-member={by}][data-member-state=skipped]').count() == 1 and 'Left out till' in m and 'not reached' in m, f'its state: left out till when, and why ({m!r})'); shot(X, 'groups-skipped.png')
+    if X.locator('#code-gpu-more').count(): X.click('#code-gpu-more'); X.locator('#code-gpu').wait_for()
     gpu = X.locator('#code-gpu')
     if gpu.count():
         g_ = gpu.inner_text(); check('GPU 0: 3000 MB free of 24576 MB' in g_ and 'GPU 1: 20000 MB free' in g_ and 'up to 2 GPUs' in g_, f'Running code: each GPU, and how many one program may have ({g_!r})')
@@ -139,7 +140,7 @@ try:
         boss.post('/api/askcat/providers', json={'name': n, 'kind': 'openai', 'base': f'https://{host}/v1'}).raise_for_status()
     X.reload(); X.wait_for_selector('#ask')
     settings(X)
-    X.locator('#my-groups').scroll_into_view_if_needed(); X.click('#my-group-new')
+    X.locator('#my-groups-open').scroll_into_view_if_needed(); X.click('#my-groups-open'); X.locator('#my-groups').wait_for(); X.click('#my-group-new')
     X.fill('#my-groups input[aria-label="Group name"]', 'mine')
     for n in ('one', 'two'): X.locator('#my-groups label', has_text=n).locator('button[role=checkbox]').click()
     X.locator('#my-groups button', has_text='Make the group').click()
@@ -147,8 +148,9 @@ try:
     check(row.locator('[data-member-state=answering]').count() == 2, 'a person\'s own group, in Settings under their keys'); shot(X, 'groups-mine.png')
 
     K = browse('ko-KR', 'dark'); server_settings(K); K.locator('#server-groups').wait_for()
+    K.locator('#server-groups [data-group="gemma4-e4b"]').wait_for()  # (the section is there before its list: it keeps its place while it loads)
     t_ = K.locator('#server-groups').inner_text() + K.locator('#other-servers').inner_text()
-    check('서버 함께 쓰기' in t_ and '다른 모델 서버' in t_ and '제외' in t_, 'Korean'); shot(K, 'groups-ko-dark.png')
+    check('서버 함께 쓰기' in t_ and '다른 모델 서버' in t_ and '제외' in t_, f'Korean ({time.time() - seen_out:.0f} s after the English page saw it left out; {t_[:300]!r})'); shot(K, 'groups-ko-dark.png')
 finally:
     if p: p.stop()
     if server: server.terminate(); server.wait(10)

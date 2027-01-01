@@ -116,7 +116,7 @@ try:
     def shot(page, name): SHOTS and page.screenshot(path=str(SHOTS / name))
     def ask(page, words): page.fill('#ask', words); page.keyboard.press('Enter')
     def done(page): page.locator('#stop').wait_for(state='detached')
-    def settings(page): page.click('#side-settings'); page.wait_for_selector('#settings'); page.locator('#skills-settings').scroll_into_view_if_needed()
+    def settings(page, pane='skills'): page.click('#side-settings'); page.wait_for_selector('#settings'); page.click(f'#settings-tab-{pane}'); page.locator(f'#pane-{pane}').wait_for(); page.locator('#pane-skills #skills-settings, #pane-programs #skill-csw').first.scroll_into_view_if_needed()
 
     A = browse()
     check(A.locator('#skills').count() == 0, 'no skills yet: no Skills button in the message box')
@@ -144,6 +144,7 @@ try:
     check(boss.get('/api/askcat/skills').json()['skills'].__len__() == 1, 'nothing kept by looking')
     A.click('#skill-keep'); A.locator('#skill-import-dialog').wait_for(state='detached'); A.locator('[data-skill=one]').wait_for()
     check('From acme/one' in A.locator('[data-skill=one]').inner_text() and A.locator('[data-skill=one] [data-skill-update]').count() == 1, 'kept: where it came from, and a way to look for an update')
+    A.click('#settings-tab-programs'); A.locator('#pane-programs #skill-csw').wait_for()
     with A.expect_download() as d: A.click('#skill-csw-download')
     z = zipfile.ZipFile(d.value.path())
     check(z.namelist() == ['csw-studio/SKILL.md'] and 'name: csw-studio' in z.read('csw-studio/SKILL.md').decode(), 'the CSW Studio skill downloaded, as its folder')
@@ -169,7 +170,7 @@ try:
 
     K = browse('ko-KR', 'dark')
     settings(K)
-    check('스킬' in K.locator('#skills-settings').inner_text() and 'CSW Studio 스킬' in K.locator('#skills-settings').inner_text() and '새 채팅에서' in K.locator('#skills-settings').inner_text(), 'Korean: the section')
+    check('스킬' in K.locator('#skills-settings').inner_text() and '새 채팅에서' in K.locator('#skills-settings').inner_text(), 'Korean: the section')
     K.click('[data-skill=one] [data-skill-update]'); K.wait_for_selector('#skill-shown')
     check('“one” 스킬이 이미 있어요' in K.locator('#skill-shown').inner_text() and K.locator('#skill-keep').inner_text().strip() == '“one” 바꾸기', 'Korean: an update looked at, said to replace the one there')
     shot(K, 'skills-update-ko.png')

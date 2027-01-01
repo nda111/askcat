@@ -34,6 +34,7 @@ from . import gpu as GPU
 
 MB = 1 << 20
 SKIP = ('__pycache__', '.ipynb_checkpoints', '.venv', 'venv', 'node_modules', '.cache', '.git', '.pytest_cache', '.mypy_cache', '.ruff_cache')  # (not kept: made again by themselves, or thousands of files)
+NPM_REGISTRY = 'https://registry.npmjs.org/'  # (npm's own, the one place npm packages come from: mcpbox.check_lock)
 INDEX = 'https://pypi.org/simple'
 GRACE = 40.0  # (seconds over a command's own for its files to go in and out)
 PROFILE = 'profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, }'
@@ -87,7 +88,7 @@ def good_path(path) -> str | None:
     return path
 
 
-SPEC = re.compile(r'^([A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?)(\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?((?:==|>=|<=|~=|!=|<|>)[0-9][0-9A-Za-z.*+!]{0,40}(?:,(?:==|>=|<=|~=|!=|<|>)[0-9][0-9A-Za-z.*+!]{0,40}){0,3})?$')
+SPEC = re.compile(r'^([A-Za-z0-9](?:[A-Za-z0-9._-]{0,78}[A-Za-z0-9])?)(\[[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*\])?((?:==|>=|<=|~=|!=|<|>)[0-9][0-9A-Za-z.*+!]{0,40}(?:,(?:==|>=|<=|~=|!=|<|>)[0-9][0-9A-Za-z.*+!]{0,40}){0,3})?\Z')
 
 
 def spec(text) -> str | None:
@@ -555,9 +556,11 @@ class Box:
         with contextlib.suppress(ProcessLookupError):
             p.kill()
 
-    def install_npm(self, package: str, folder: Path, limits: Limits, stop: threading.Event | None = None) -> Out:
-        """An npm package (name@version) put in a folder of its own (an MCP server's: mcpbox.py), with the system's npm, its scripts never
-        run (--ignore-scripts): the network is on. Blocks: on a thread"""
+    def install_npm(self, package: str, folder: Path, limits: Limits, stop: threading.Event | None = None, check=lambda folder: '') -> Out:
+        """An npm package (name@version) put in a folder of its own (an MCP server's: mcpbox.py), with the system's npm, in two steps, the
+        network on for both and nothing of the packages run in either (--ignore-scripts; git turned off, so no dependency comes from a
+        repository): what it needs resolved into a lock only (--package-lock-only), the lock looked at (`check`: '' or why it's refused:
+        Out.why 'refused'), then installed from that lock alone (npm ci, which checks each file's hash). Blocks: on a thread"""
         stop = stop or threading.Event()
         if not self.state.get('ok'):
             return Out(why='failed', text='there is no sandbox on this server')
@@ -567,16 +570,36 @@ class Box:
             if stop.is_set():
                 return Out(why='stopped')
         began = time.monotonic()
+        from .npmproxy import Proxy
+        proxy = Proxy()  # (npm's only way out: registry.npmjs.org, nothing else, before anything is fetched: npmproxy.py)
         try:
+            via = proxy.__enter__()
+        except OSError:
+            self._room.release()
+            return Out(why='failed', text='the install could not be started')
+        plain_ = ['--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev', '--git=/bin/false', f'--registry={NPM_REGISTRY}', '--prefix', '/venv',
+                  f'--proxy={via}', f'--https-proxy={via}', '--noproxy=', '--strict-ssl=true']
+
+        def step(args):
             fds = [self._fd(seccomp(), 'filter')]
             argv = [*self._scope(limits, limits.seconds + 20), *self._walls(fds[0], limits, str(folder), write=True, net=True), '--remount-ro', '/dev', '--remount-ro', '/', '--chdir', '/venv',
-                    '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'npm_config_cache', '/tmp/npm',
-                    '--', '/usr/bin/npm', 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev', '--prefix', '/venv', '--', package]
+                    '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'npm_config_cache', '/tmp/npm', '--setenv', 'npm_config_git', '/bin/false',
+                    '--setenv', 'npm_config_ignore_scripts', 'true', '--setenv', 'npm_config_proxy', via, '--setenv', 'npm_config_https_proxy', via,
+                    '--setenv', 'npm_config_noproxy', '', '--setenv', 'HTTPS_PROXY', via, '--setenv', 'HTTP_PROXY', via, '--unsetenv', 'NO_PROXY', '--unsetenv', 'no_proxy',
+                    '--', '/usr/bin/npm', *args]
             floor = lambda: 'room' if size_of(folder) > limits.packages or shutil.disk_usage(self.folder).free < 1 << 30 else ''
             got = Words(lambda t: None)
             code, said, why = self._watch(argv, fds, limits, limits.seconds, None, got, stop, floor)
-            return Out(code=code, why=why or ('' if code == 0 else 'failed'), text=plain(bytes(got.said) + said).strip(), ms=int((time.monotonic() - began) * 1000))
+            return code, plain(bytes(got.said) + said).strip(), why
+        try:
+            code, text, why = step(['install', '--package-lock-only', '--save-exact', *plain_, '--', package])
+            if code == 0 and not why:
+                if bad := check(folder):
+                    return Out(code=1, why='refused', text=bad, ms=int((time.monotonic() - began) * 1000))
+                code, text, why = step(['ci', *plain_])
+            return Out(code=code, why=why or ('' if code == 0 else 'failed'), text=text, ms=int((time.monotonic() - began) * 1000))
         finally:
+            proxy.__exit__(None, None, None)
             self._room.release()
 
     # ---------- packages ----------

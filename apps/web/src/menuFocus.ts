@@ -51,3 +51,16 @@ export function useKeptFocus(on: boolean, own: string, to: () => HTMLElement | n
 }
 /** Something pressed has been done with, and goes away: back to the message box, for a keyboard (on a phone its keys would come up unasked) */
 export const toBox = () => { if (matchMedia('(pointer: fine)').matches) document.getElementById('ask')?.focus({ preventScroll: true }) }
+
+// Escape, for the dialog that has the focus. A dialog opened over Settings (Memory) is the top one, but Radix may still count Settings as
+// its top layer for a moment after the other opened, and give it the key: Settings shut and Memory stayed (test_export_page, about one
+// run in three). Settings lets a key from inside another dialog go (notMine), and that dialog closes itself on it (mineAfterAll)
+const passed = new WeakSet<Event>()
+export function notMine(e: Event, own: Element | null): boolean {
+  const from = (e.target as Element | null)?.closest?.('[role=dialog], [role=alertdialog]')
+  if (!from || from === own) return false
+  e.preventDefault(); passed.add(e)
+  return true
+}
+/** Escape in this dialog not taken by it: by nothing, or let go by the one under it */
+export const mineAfterAll = (e: Event) => !e.defaultPrevented || passed.has(e)

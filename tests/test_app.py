@@ -28,6 +28,14 @@ PASSWORD, VAULT = 'correct horse', 'a vault password'
 FAKE_KEY = 'fake-key-for-tests'  # (no provider ever sees it: the providers are fakes)
 
 
+def level_sent(body):
+    """The level a request to Ollama asks for: a model that thinks only on or off (all here) is given thinking on, its level in a line of
+    the system's words (providers/ollama.py)"""
+    from askcat_server.providers.ollama import HINT
+    e = body.get('reasoning_effort')
+    return next((k for k, v in HINT.items() if str(body['messages'][0]['content']).endswith(v)), None) if e is True else e
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
 
@@ -42,6 +50,9 @@ SRV, HUB = f'http://127.0.0.1:{SERVER}', f'http://hub.csw.localhost:{HUB_PORT}'
 failed = []
 
 
+def settings_(page, pane='models'):
+    """Settings, at one of its groups (task 56: one at a time)"""
+    page.click('#side-settings'); page.wait_for_selector('#settings'); page.click(f'#settings-tab-{pane}'); page.wait_for_selector(f'#pane-{pane}')
 def check(cond, msg):
     print(('PASS ' if cond else 'FAIL ') + msg, flush=True)
     if not cond:
@@ -141,8 +152,10 @@ class FakeOllama(http.server.BaseHTTPRequestHandler):
         words = ['Cats ', 'are ', '**curious**', '.\n\n', '- one\n', '- two']
         last = body['messages'][-1]['content']
         FakeOllama.parts = [x.get('type') for x in last] if isinstance(last, list) else []
-        if isinstance(last, list) or re.search(r'\b([Aa]ttached (file|PDF)|was attached here)\b', last):  # (files attached, read in by the server)
+        if isinstance(last, list) or re.search(r'\b([Aa]ttached (file|PDF)|was attached here|The person attached)\b', last):  # (files attached, read in by the server: attach.Docs.add's line)
             text = last if isinstance(last, str) else ' '.join(p.get('text', '') for p in last if p.get('type') == 'text')
+            if isinstance(last, str):  # (a file's text is given once, ahead of the chat's oldest message, not with the question: attach.Docs.place)
+                text = ' '.join(m['content'] for m in body['messages'] if isinstance(m.get('content'), str))
             words = ['It is ', 'Kit.' if 'called Kit' in text else 'unknown.']
             last = ''
         if 'again' in last:
@@ -278,6 +291,10 @@ async def provider(request):
         if request.url.path.endswith('/tree/main'): return httpx.Response(200, json=[{{'path': 'x-Q4_K_M.gguf', 'size': 600_000_000}}])
         q = request.url.params['search']; return httpx.Response(200, json=[{{'id': f'someone/{{q}}-chat-GGUF', 'downloads': 5_000_000, 'tags': ['license:mit']}}, {{'id': f'someone/{{q}}llm-GGUF', 'downloads': 70, 'tags': []}}, {{'id': f'x/{{q}}-embed-GGUF', 'downloads': 9, 'tags': []}}])
     if request.url.host == 'ollama.com' and request.url.path == '/library': return httpx.Response(200, text=POPULAR)
+    # (models nothing of which runs here, with nothing to get, and whose variants can't be had)
+    if request.url.host == 'ollama.com' and request.url.path.endswith('/tags') and 'huge' in request.url.path: return httpx.Response(200, text=TAGS.replace('700MB', '900TB'))
+    if request.url.host == 'ollama.com' and request.url.path.endswith('/tags') and 'bare' in request.url.path: return httpx.Response(200, text='')
+    if request.url.host == 'ollama.com' and request.url.path.endswith('/tags') and 'odd' in request.url.path: return httpx.Response(500, text='')
     if request.url.host == 'ollama.com' and request.url.path == '/search': q = request.url.params['q']; return httpx.Response(200, text=SEARCH.replace('tinyllm', f'{{q}}llm') + SEARCH.replace('tinyllm', f'about-{{q}}'))
     return known(request)
 
@@ -355,8 +372,18 @@ try:
         """What's asked is answered, or stopped (the Send button fades in and out: its being there says nothing)"""
         page.wait_for_function("() => !document.querySelector('#stop') && document.querySelector('#send') && !document.querySelector('#turns[data-busy]')", timeout=20_000)
 
+    # (a phone, held in a finger: Enter is a new line there, and Send sends)
+    PHONE_ = "matchMedia('(pointer: coarse)').matches && matchMedia('(max-width: 599px), (max-height: 499px)').matches"
+    # (next-49: the model menu is corecat's ModelMenu, the command windows': a connected company's models in its own submenu, opened by its row)
+    def shut_(page):  # (Escape goes up out of a submenu first, then closes the menu)
+        for _ in range(3):
+            if not page.locator('[role=menu][data-state=open]').count(): break
+            page.keyboard.press('Escape'); page.wait_for_timeout(150)
+    def sub_(page, company): page.locator('[role=menu][data-state=open]').get_by_text(company, exact=True).first.hover(); page.wait_for_timeout(250)
     def ask(page, text):
-        page.fill('#ask', text); page.keyboard.press('Enter')
+        page.fill('#ask', text)
+        if page.evaluate(PHONE_): page.click('#send')
+        else: page.keyboard.press('Enter')
 
     # ---------- not connected, then connected; the server's model ----------
     A = browse()
@@ -367,14 +394,14 @@ try:
     A.wait_for_selector('#empty')
     check('boss' in A.locator('#greeting').inner_text(), f"a new chat greets the person by name ({A.locator('#greeting').inner_text()})")
     # (the server's Ollama: its address written into config.toml by the admin, from Server settings)
-    A.click('#side-settings'); A.wait_for_selector('#settings')
-    check(A.locator('#my-keys p').first.inner_text() == 'Locked with your vault, so even the server can’t read the keys it keeps.', 'the keys\' note, only that')
+    settings_(A); A.wait_for_selector('#settings')
+    check(A.locator('#my-keys p').first.inner_text() == 'Kept sealed on the server, and opened only for your own browsers and agents.', 'the keys\' note, only that')
     A.click('#open-server'); A.wait_for_selector('#server')
     expect(A.locator('#ollama-none')).to_be_visible()
     A.keyboard.press('Escape'); expect(A.locator('#server')).to_have_count(0)
     check(A.locator('#settings').count() == 1, 'Server settings over Settings: Esc goes back to Settings, not closing both')
     A.click('#open-server'); A.wait_for_selector('#server')
-    expect(A.locator('#ollama-reach')).to_be_visible(); check(True, 'Server settings: a dialog of its own; Ollama not found yet, and that only the server reaches it')
+    expect(A.locator('#ollama')).to_contain_text('Only this server reaches it'); check(True, 'Server settings: a dialog of its own; Ollama not found yet, and that only the server reaches it')
     A.click('#edit-settings'); expect(A.locator('#settings-text')).to_have_value('# Ollama, on this computer\nollama_url = "http://127.0.0.1:9"\n')
     A.fill('#settings-text', 'model = "x"\n'); A.click('#settings-save')
     expect(A.locator('#settings-error')).to_contain_text('not one of askcat')
@@ -447,14 +474,14 @@ try:
     expect(A.locator('[data-repeating]')).to_be_visible(timeout=15_000)
     check(A.locator('[data-answer] .answer').last.inner_text().count('the same song') < 10, 'an answer going round in circles is stopped, and said so')
     before = A.evaluate("parseFloat(getComputedStyle(document.querySelector('#turns')).fontSize)")
-    A.click('#side-settings'); A.wait_for_selector('#text-size'); A.locator('#text-size input[type=range]').focus(); A.keyboard.press('ArrowRight'); A.keyboard.press('ArrowRight')
+    settings_(A, 'chats'); A.wait_for_selector('#text-size'); A.locator('#text-size input[type=range]').focus(); A.keyboard.press('ArrowRight'); A.keyboard.press('ArrowRight')
     A.keyboard.press('Escape'); expect(A.locator('#settings')).to_have_count(0)
     after = A.evaluate("parseFloat(getComputedStyle(document.querySelector('#turns')).fontSize)")
     check(after > before, f'the chats\' text size from Settings ({before} → {after})')
     shot(A, '4-answer-thought-maths.png')
 
     # ---------- Server settings: getting a model, beside it ----------
-    A.click('#side-settings'); A.click('#open-server'); A.wait_for_selector('#server')
+    settings_(A); A.click('#open-server'); A.wait_for_selector('#server')
     check(A.locator('#ollama-url').input_value() == f'http://127.0.0.1:{OLLAMA_PORT}' and A.locator('#installed [data-model="tiny-1"]').count() == 1, 'Server: its address, its models')
     expect(A.locator('#image-state')).to_have_text('Found · tiny-flux'); check(True, 'Server: the picture server, found, its model')
     # the server dialog's scrolling: one scroll area, its bar at the dialog's right edge; the wheel moves it, not the page behind; where
@@ -494,11 +521,11 @@ try:
     A.keyboard.press('Escape'); expect(A.locator('#settings')).to_have_count(0)
 
     # ---------- the model picker: a provider with no key yet; a key, locked with the vault ----------
-    A.click('#model'); expect(A.get_by_text('External models')).to_be_visible(); A.get_by_role('menuitemradio', name='Anthropic (Claude)').click()
+    A.click('#model'); expect(A.get_by_text('Others', exact=True)).to_be_visible(); A.get_by_text('Anthropic', exact=True).first.click()
     A.wait_for_selector('#add-key')
     check(A.locator('#key-name').input_value() == 'claude', 'a provider with no key yet, in the model picker: Settings opens to add its key')
     A.locator('#settings').get_by_role('button', name='Close').last.click(); expect(A.locator('#settings')).to_have_count(0)
-    A.click('#side-settings'); A.wait_for_selector('#settings')
+    settings_(A); A.wait_for_selector('#settings')
     A.click('#add-key-open'); A.fill('#key-value', FAKE_KEY); A.click('#key-add')
     A.wait_for_selector('#vault-password'); A.fill('#vault-password', VAULT); A.fill('#vault-again', VAULT); A.click('#vault-go')
     expect(A.locator('[data-provider=openai]')).to_contain_text('Ready here', timeout=10_000)
@@ -513,7 +540,7 @@ try:
     shot(A, '4-settings.png')
     A.locator('#settings').get_by_role('button', name='Close').last.click(); expect(A.locator('#settings')).to_have_count(0)
     A.locator('#new-chat').click()
-    A.click('#model'); A.get_by_role('menuitemradio', name='gpt-fake').first.click()
+    A.click('#model'); sub_(A, 'OpenAI'); A.get_by_role('menuitemradio', name='gpt-fake').first.click()
     ask(A, 'with my key')
     expect(A.locator('[data-answer] .answer').last).to_have_text('From the key.', timeout=15_000)
     check(True, 'asked with the key')
@@ -595,13 +622,12 @@ try:
     A.click('#model'); A.get_by_role('menuitemradio', name='tiny-1').click()
     check(True, 'My files opens to attach from (corecat\'s drive window)')
     A.click('#model')
-    check(A.get_by_role('menuitemradio', name='vis-1').locator('[role=img][aria-label="Can see pictures"]').count() == 1
-          and A.get_by_role('menuitemradio', name='gpt-image-1').first.locator('[role=img][aria-label="Makes pictures"]').count() == 1,
-          'the model picker marks what each model can do: an eye (sees pictures), a picture (makes them)')
-    check(A.get_by_role('menuitemradio', name='tiny-1').locator('[role=img][aria-label="Answers in text"]').count() == 1
-          and A.get_by_role('menuitemradio', name='tiny-flux').locator('[role=img][aria-label="Answers in text"]').count() == 0
-          and A.get_by_role('menuitemradio', name='gpt-image-1').first.locator('[role=img][aria-label="Answers in text"]').count() == 0,
-          'a chat model answers in text (marked); a picture model doesn\'t')
+    out_ = '[role=img][aria-label*="outside your server"]'
+    check(A.get_by_role('menuitemradio', name='vis-1').locator(out_).count() == 0 and A.get_by_role('menuitemradio', name='tiny-1').locator(out_).count() == 0,
+          'the model menu (corecat\'s, the windows\'): the server\'s own under This server, with no globe')
+    sub_(A, 'OpenAI')
+    check(A.get_by_role('menuitemradio', name='gpt-image-1').first.locator(out_).count() == 1,
+          'a key\'s models in its company\'s submenu (OpenAI), each marked as run outside the server')
     A.get_by_role('menuitemradio', name='gpt-image-1').first.click()
     time.sleep(0.05)
     fading = A.evaluate("[document.querySelector('#drawing'), document.querySelector('#think')].filter(Boolean).map((e) => parseFloat(getComputedStyle(e).opacity))")
@@ -622,13 +648,13 @@ try:
     over(A)
     check('input_audio' in FakeOllama.parts, f'a sound attached, a model that can\'t hear it: said beforehand who answers; sent to that one as sound ({FakeOllama.parts})')
     # the providers on the internet: the browser offline, then the provider itself unreachable: their rows off, marked; the server's own still on
-    A.click('#model'); A.get_by_role('menuitemradio', name='gpt-fake').first.click()
+    A.click('#model'); sub_(A, 'OpenAI'); A.get_by_role('menuitemradio', name='gpt-fake').first.click()
     A.context.set_offline(True); time.sleep(0.3)
-    A.click('#model')
+    A.click('#model'); sub_(A, 'OpenAI')
     off_row = A.get_by_role('menuitemradio', name='gpt-fake').first
-    check(off_row.get_attribute('data-disabled') is not None and off_row.locator('[aria-label="Can’t be reached now"]').count() == 1
+    check(off_row.get_attribute('data-disabled') is not None and 'Can’t be reached now' in off_row.inner_text()
           and A.get_by_role('menuitemradio', name='tiny-1').get_attribute('data-disabled') is None, 'the browser offline: the external models\' rows off and marked, the server\'s own still on')
-    A.keyboard.press('Escape')
+    shut_(A)
     turns_before = A.locator('[data-mine]').count()
     ask(A, 'are you there?')
     expect(A.get_by_text('gpt-fake can’t be reached now')).to_be_visible()
@@ -637,10 +663,10 @@ try:
     pathlib.Path(data, 'provider-down').write_text('')
     A.reload(); A.wait_for_selector('#chat-list')
     A.locator('[data-chat]').filter(has_text='with my key').first.click()
-    A.click('#model')
+    A.click('#model'); sub_(A, 'OpenAI')
     expect(A.get_by_role('menuitemradio', name='gpt-fake').first).to_have_attribute('data-disabled', '', timeout=10_000)
-    check(A.get_by_role('menuitemradio', name='gpt-fake').first.locator('[aria-label="Can’t be reached now"]').count() == 1, 'the provider itself unreachable (the server says so): its rows off and marked')
-    A.keyboard.press('Escape')
+    check('Can’t be reached now' in A.get_by_role('menuitemradio', name='gpt-fake').first.inner_text(), 'the provider itself unreachable (the server says so): its rows off and marked')
+    shut_(A)
     pathlib.Path(data, 'provider-down').unlink()
     A.locator('[data-answer] [data-picture]').last.click(); expect(A.locator('#picture img')).to_be_visible()
     check(A.locator('#picture-download').count() == 1 and A.locator('#picture-save').inner_text() == 'Save to dbcat', 'a drawn picture opens large, with Download and Save to dbcat')
@@ -657,15 +683,15 @@ try:
     # another browser of the account: locked there, opened with the vault password
     B = browse('ko-KR', 'dark')
     connect(B, 'boss'); B.wait_for_selector('#empty')
-    B.click('#side-settings'); B.wait_for_selector('#settings')
+    settings_(B); B.wait_for_selector('#settings')
     B.locator('[data-provider=openai] [data-open-here]').click()
     B.wait_for_selector('#vault-password'); B.fill('#vault-password', VAULT); B.click('#vault-go')
     expect(B.locator('[data-provider=openai]')).to_contain_text('이 브라우저에서 사용 가능', timeout=10_000)
     check(True, 'another browser: the key opened there with the vault password (in Korean)')
     B.locator('#settings').get_by_role('button', name='닫기').last.click(); expect(B.locator('#settings')).to_have_count(0)
-    B.click('#model'); expect(B.get_by_role('menuitemradio', name='tiny-flux')).to_be_visible(); expect(B.get_by_text('외부 모델')).to_be_visible(); B.keyboard.press('Escape')
-    check(True, 'the picture model named by its model (tiny-flux), the external ones under 외부 모델')
-    B.click('#side-settings'); B.wait_for_selector('#settings')
+    B.click('#model'); expect(B.get_by_role('menuitemradio', name='tiny-flux')).to_be_visible(); expect(B.get_by_text('클라우드', exact=True)).to_be_visible(); B.keyboard.press('Escape')
+    check(True, 'the picture model named by its model (tiny-flux), the external ones under 클라우드')
+    settings_(B); B.wait_for_selector('#settings')
     shot(B, '5-other-browser-ko-dark.png')
     B.locator('#settings').get_by_role('button', name='닫기').last.click(); expect(B.locator('#settings')).to_have_count(0)
 
@@ -700,7 +726,7 @@ try:
     # ---------- not an admin ----------
     C = browse()
     connect(C, 'ann'); C.wait_for_selector('#empty')
-    C.click('#side-settings'); C.wait_for_selector('#settings')
+    settings_(C); C.wait_for_selector('#settings')
     C.wait_for_selector('#my-keys')
     check(C.locator('#open-server').count() == 0, 'not an admin: no Server settings')
     ann = httpx.Client(base_url=SRV); ann.post('/api/core/login', json={'username': 'ann', 'password': PASSWORD})
@@ -801,7 +827,7 @@ try:
     D.keyboard.press('Escape')
     check({'Enter', 'F2', 'F', 'Ctrl+A', 'D'} <= set(shown) and 'Del' not in shown and trash_key == 'D', f"the chat's menu shows the apps' shared keys ({shown})")
     # Personal settings, told to the model; usage
-    D.click('#side-settings'); D.click('#open-personal'); D.wait_for_selector('#p-name:not([disabled])')
+    settings_(D, 'chats'); D.click('#open-personal'); D.wait_for_selector('#p-name:not([disabled])')
     D.fill('#p-name', 'Boss'); D.fill('#p-style', 'Short answers.'); D.click('#p-save'); expect(D.locator('#personal')).to_have_count(0)
     check(boss.get('/api/askcat/profile').json()['profile'] == {'name': 'Boss', 'style': 'Short answers.'} and D.locator('#settings').count() == 1, 'Personal settings kept on the server (over Settings, back to it)')
     D.keyboard.press('Escape')
@@ -861,6 +887,11 @@ try:
     check(bold == plain, 'bold words: bold, no colour of their own')
     E.locator('#turns .katex-display .katex').click(button='right'); E.get_by_role('menuitem', name='Copy as LaTeX').click(); E.wait_for_function('() => navigator.clipboard.readText().then((x) => x.startsWith("\\\\sum"))')
     check(clip().strip() == BASEL, "a formula's menu: Copy as LaTeX")
+    E.evaluate('navigator.clipboard.writeText("")'); E.locator('#turns .answer p').first.click(click_count=3, position={'x': 6, 'y': 6})
+    check('Inline' in E.evaluate('getSelection().toString()'), f"the line picked ({E.evaluate('getSelection().toString()')!r})")
+    E.keyboard.press('Control+c'); E.wait_for_function('() => navigator.clipboard.readText().then((x) => x.length > 0)')
+    check(clip().startswith(f'Inline ${BASEL}$') and clip().count('sum') == 1 and '∑' not in clip(), f'words picked with a formula, copied: the formula once, as its LaTeX (task 57, N7: "(𝑟 r)") ({clip()!r})')
+    E.evaluate('getSelection().removeAllRanges()')
     mids = E.evaluate("""() => [...document.querySelectorAll('#turns [data-code]')].map((c) => { const r = c.getBoundingClientRect(), b = c.querySelector('[data-copy-code]').getBoundingClientRect(); return [Math.abs((b.top + b.bottom) / 2 - (r.top + r.bottom) / 2), b.top - r.top, r.right - b.right] })""")
     E.locator('#turns [data-copy-code]').nth(1).click(); E.wait_for_function('() => navigator.clipboard.readText().then((x) => x.startsWith("a = 1"))')
     check(mids[0][0] < 1.5 and mids[1][1] < 12 and mids[1][2] < 12 and clip() == 'a = 1\nb = 2', f'code: Copy at the top right, in the middle of a single line ({mids})')
@@ -869,7 +900,7 @@ try:
     rows = lambda: [x.split('\n')[0].strip() for x in E.locator('[role=menuitem]').all_inner_texts()]
     E.locator('#turns [data-mine]').click(button='right'); E.wait_for_selector('[role=menuitem]'); mine = rows(); E.keyboard.press('Escape'); expect(E.locator('[role=menu]')).to_have_count(0)
     E.locator('#turns .answer p').first.click(button='right'); E.wait_for_selector('[role=menuitem]'); theirs = rows()
-    check([re.sub(r'(Ctrl\+.|I)$', '', x).strip() for x in mine] == ['Edit', 'New branch', 'Make a milestone', 'Copy', 'Select all'] and [re.sub(r'(Ctrl\+.|\bI)$', '', x).strip() for x in theirs] == ['Info', 'Regenerate', 'Make a milestone', 'Copy', 'Copy as Markdown', 'Select all'], f'a question and an answer have menus of their own ({mine}, {theirs})')
+    check([re.sub(r'(Ctrl\+.|I)$', '', x).strip() for x in mine] == ['Edit', 'New branch', 'Go back to here', 'Make a milestone', 'Copy', 'Select all'] and [re.sub(r'(Ctrl\+.|\bI)$', '', x).strip() for x in theirs] == ['Info', 'Regenerate', 'Make a milestone', 'Copy', 'Copy as Markdown', 'Select all'], f'a question and an answer have menus of their own ({mine}, {theirs})')
     E.get_by_role('menuitem', name='Info').click(); card = E.locator('[data-info-card]'); expect(card).to_be_visible()
     check(all(x in card.inner_text() for x in ('tiny-1', 'Written', '2.3 s')), f'Info: the model, when, how long ({card.inner_text()!r})')
     E.keyboard.press('Escape'); expect(card).to_have_count(0)
@@ -902,7 +933,7 @@ try:
 
     # reasoning at a level, as the provider takes it; no tooltip
     E.click('#model'); E.get_by_role('menuitemradio', name='vis-1').click(); E.click('#think'); E.locator('[data-level-pick=high]').click(); expect(E.locator('#think')).to_have_attribute('data-level', 'high'); ask(E, 'again'); expect(E.locator('#turns .answer').last).to_have_text('Again.', timeout=15_000)
-    over(E); check(FakeOllama.last.get('reasoning_effort') == 'high', 'and the level is sent as the model takes it')
+    over(E); check(level_sent(FakeOllama.last) == 'high', 'and the level is sent as the model takes it')
 
     # a long one: opened at its end; its bar at its column's edge; the head's shadow; milestones beside the bar
     go_to('A long one'); expect(E.locator('#turns [data-turn]')).to_have_count(24)
@@ -945,7 +976,7 @@ try:
     over(E); conf_.write_text(kept_conf)
 
     # settings: the settings file's editor grows; About's privacy words
-    E.click('#side-settings'); E.wait_for_selector('#my-keys'); E.locator('#add-key-open').click(); E.get_by_role('button', name='Provider').click(); E.get_by_role('menuitemradio', name='Anthropic (Claude)').click()
+    settings_(E); E.wait_for_selector('#my-keys'); E.locator('#add-key-open').click(); E.get_by_role('button', name='Provider').click(); E.get_by_role('menuitemradio', name='Anthropic (Claude)').click()
     E.click('#open-server'); E.wait_for_selector('#edit-settings'); E.evaluate("() => { window.__h = []; const look = () => { const e = document.querySelector('#settings-file'); window.__h.push(e ? Math.round(e.closest('.overflow-hidden.-mx-1').getBoundingClientRect().height) : 0); requestAnimationFrame(look) }; look() }")
     E.click('#edit-settings'); E.wait_for_function("() => window.__h.length > 10 && window.__h.at(-1) > 150 && window.__h.at(-1) === window.__h.at(-5)"); grew = len(set(E.evaluate('window.__h'))); E.evaluate('window.__h = []'); E.click('#edit-settings'); expect(E.locator('#settings-file')).to_have_count(0)
     check(grew >= 5 and len(set(E.evaluate('window.__h'))) >= 5, "the settings file's editor grows and shrinks, what's below it going along")
@@ -982,7 +1013,7 @@ try:
     check(re.fullmatch(r'#chat/[\w-]{36}', fresh_id) is not None and E.evaluate('history.length') == steps_n and E.locator('#turns').get_attribute('data-mark') == 'same', f'its first message: its id in the address, no new step, nothing drawn anew ({fresh_id})')
     go_to('A long one'); expect(E.locator('#turns [data-turn="long-3"]')).to_have_count(1); check(where() == '#chat/long' and E.evaluate('history.length') > steps_n, 'another chat opened: its own address, a step of the history')
     E.go_back(); expect(E.locator('#turns')).to_contain_text('again, a new one'); check(where() == fresh_id, 'Back: the chat before'); E.go_forward(); expect(E.locator('#turns [data-turn="long-3"]')).to_have_count(1); check(where() == '#chat/long', 'Forward: on again')
-    E.click('#side-settings'); E.wait_for_selector('#settings'); E.keyboard.press('Escape'); expect(E.locator('#settings')).to_have_count(0); check(where() == '#chat/long', 'a dialog opened and closed: the same chat')
+    settings_(E); E.wait_for_selector('#settings'); E.keyboard.press('Escape'); expect(E.locator('#settings')).to_have_count(0); check(where() == '#chat/long', 'a dialog opened and closed: the same chat')
 
     # reloaded: the same chat, the same message at the same height; at its end, its end (and an answer being written followed on)
     E.locator('#to-end').click() if E.locator('#to-end').count() else None
@@ -1001,7 +1032,11 @@ try:
 
     # an id that's no chat of the account's; one in its trash; a touch screen's Back
     E.evaluate("location.hash = '#chat/no-such-chat'"); expect(E.get_by_text('That chat isn’t here any more.')).to_be_visible(timeout=10_000); expect(E.locator('#empty')).to_be_visible(); check(where() == '', "an id that's no chat here: the new chat screen, why, and the address cleared")
-    go_to('Its model is gone'); expect(E.locator('#turns')).to_contain_text('Hello.'); E.locator('#turns .answer').click(); E.keyboard.press('d'); expect(E.locator('#empty')).to_be_visible(); check(where() == '', 'the chat shown moved to the trash: out of the address')
+    go_to('Its model is gone'); expect(E.locator('#turns')).to_contain_text('Hello.'); E.locator('#turns .answer').click(); E.keyboard.press('d'); E.wait_for_timeout(300); check(E.locator('#empty').count() == 0 and where() == '#chat/gone', 'D in the conversation: nobody\'s, the chat shown as it was')
+    E.locator('[data-chat=gone]').first.click(button='right'); E.wait_for_selector('[role=menu]'); E.keyboard.press('d'); expect(E.locator('#empty')).to_be_visible(); check(where() == '', 'the chat shown moved to the trash from its row: out of the address')
+    for _ in range(100):  # (sent to the server before the page goes)
+        if any(o['body'].get('k') == 'trash' and o['body'].get('id') == 'gone' for o in boss.get('/api/askcat/sync/ops', params={'after': 0}).json().get('ops', [])): break
+        time.sleep(0.1)
     E.goto('about:blank'); E.goto(home + '#chat/gone'); expect(E.get_by_text('That chat is in the trash.')).to_be_visible(timeout=15_000); check(where() == '', 'its address opened: in the trash, said so')
     P = browser.new_context(locale='en-US', viewport={'width': 390, 'height': 760}, has_touch=True, is_mobile=True); P.add_init_script(f"if (top === self && location.href.startsWith({json.dumps(home)})) localStorage.setItem('askcat:hub', {json.dumps(HUB)})")
     P = P.new_page(); P.goto(home + '#chat/basel'); P.wait_for_selector('#connect'); connect(P, 'boss'); expect(P.locator('#turns')).to_contain_text('once again please', timeout=15_000)
@@ -1267,7 +1302,7 @@ try:
     # item 2, a window with room
     G.locator('#new-chat').click(); G.wait_for_selector('#empty'); G.click('#model'); G.get_by_role('menuitemradio', name='vis-1').click(); expect(G.locator('#think')).to_have_text('Reasoning'); check(G.locator('#model [data-mark], #model [role=img]').count() == 0, "no marks beside the model's name in the row")
     check(G.locator('[data-levels]').get_attribute('inert') is not None and G.locator('[data-levels]').bounding_box()['width'] == 0, 'Reasoning off: its levels shut, out of the keyboard\'s reach'); G.click('#think'); expect(G.locator('#levels [role=radio]')).to_have_text(['Low', 'Medium', 'High']); G.wait_for_function("() => new Set([...document.querySelectorAll('#levels [role=radio]')].map((e) => Math.round(e.getBoundingClientRect().width))).size === 1"); check(G.locator('#levels [aria-checked=true]').inner_text() == 'Medium', 'Reasoning on, at the middle level, its three levels beside it in equal parts')
-    G.locator('#levels [aria-checked=true]').focus(); G.keyboard.press('ArrowRight'); expect(G.locator('#levels [aria-checked=true]')).to_have_text('High'); shot(G, 'levels.png'); ask(G, 'again'); expect(G.locator('#turns .answer').last).to_have_text('Again.', timeout=15_000); check(FakeOllama.last.get('reasoning_effort') == 'high', 'by the arrow keys too, and sent'); G.click('#think'); G.wait_for_function("() => document.querySelector('[data-levels]').getBoundingClientRect().width === 0")
+    G.locator('#levels [aria-checked=true]').focus(); G.keyboard.press('ArrowRight'); expect(G.locator('#levels [aria-checked=true]')).to_have_text('High'); shot(G, 'levels.png'); ask(G, 'again'); expect(G.locator('#turns .answer').last).to_have_text('Again.', timeout=15_000); check(level_sent(FakeOllama.last) == 'high', 'by the arrow keys too, and sent'); G.click('#think'); G.wait_for_function("() => document.querySelector('[data-levels]').getBoundingClientRect().width === 0")
     # Reasoning, one pill of four: it grows to the right only, its own part where it was
     PILL = "(clicks) => new Promise((done) => { const out = [], t0 = performance.now(), q = (s) => document.querySelector(s); const due = [...clicks]; const f = () => { const t = performance.now() - t0; while (due.length && t >= due[0]) { due.shift(); q('#think').click() } const a = q('#reasoning').getBoundingClientRect(), b = q('#think').getBoundingClientRect(), l = q('#levels').getBoundingClientRect(), m = q('#model').getBoundingClientRect(); out.push([a.left, a.width, b.left, b.width, b.height, l.width, l.left - b.right, a.height]); t < (clicks.at(-1) + 700) ? requestAnimationFrame(f) : done(out) }; requestAnimationFrame(f) })"
     def way(v): d = [b - a for a, b in zip(v, v[1:]) if abs(b - a) > 0.05]; return d
@@ -1315,14 +1350,14 @@ try:
         for k in range(1, n + 1): touch('touchMove', x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n)
     got_ = []
     for lv in ('low', 'medium', 'high'):
-        px, py = held_(); tx, ty = mid(f'[data-level-pick={lv}]'); slide(px, py, tx, ty - 24); Q.wait_for_function(f"() => document.querySelectorAll('[data-level-cover] [data-lit]').length === 1 && document.querySelector('[data-lit]').dataset.levelPick === '{lv}'"); touch('touchEnd'); shut_(); got_.append(level_())
+        px, py = held_(); tx, ty = mid(f'[data-level-pick={lv}]'); slide(px, py, tx, ty - 24); Q.wait_for_function(f"() => document.querySelectorAll('[data-level-cover] [data-lit]').length === 1 && document.querySelector('[data-level-cover] [data-lit]').dataset.levelPick === '{lv}'"); touch('touchEnd'); shut_(); got_.append(level_())
     check(got_ == ['low', 'medium', 'high'], f'held, slid to each level and let go there (a little over it): chosen, the row back ({got_})')
     px, py = held_(); one_ = Q.evaluate(LIT); touch('touchEnd'); Q.wait_for_timeout(150); stays_ = Q.locator('[data-level-cover]').count(); touch('touchStart', *mid('[data-level-pick=low]')); touch('touchEnd'); shut_(); check(one_ == ['high'] and stays_ == 1 and level_() == 'low', 'let go without moving: the levels stay, for a tap')
     Q.evaluate("() => { window.__buzz = []; window.__sc = 0; addEventListener('scroll', () => window.__sc++, true) }")
     px, py = held_(); hx, hy = mid('[data-level-pick=high]'); Q.evaluate("() => { window.__c = []; const e = document.querySelector('[data-level-pick=high]'), l = document.querySelector('[data-level-pick=low]'); const look = () => { if (!e.isConnected) return; window.__c.push([getComputedStyle(e).backgroundColor, getComputedStyle(l).backgroundColor, document.querySelectorAll('[data-level-cover] [data-lit]').length]); requestAnimationFrame(look) }; look() }"); slide(px, py, hx, hy, 3)
     Q.wait_for_function("() => document.querySelector('[data-level-pick=high]').getAnimations().length === 0 && document.querySelector('[data-level-pick=high]').dataset.lit !== undefined"); cs_ = Q.evaluate('() => window.__c'); shot(Q, 'slide.png')
     check(len({x[0] for x in cs_}) >= 5 and len({x[1] for x in cs_}) >= 5 and {x[2] for x in cs_} == {1}, f"the light goes from level to level through the colours between, never two at once ({len({x[0] for x in cs_})} and {len({x[1] for x in cs_})} colours)")
-    slide(hx, hy, 180, hy - 200); Q.wait_for_function("() => document.querySelector('[data-lit]').dataset.levelPick === 'low'"); touch('touchEnd'); shut_(); check(level_() == 'low' and Q.evaluate('() => [window.__sc, window.__menu, getSelection().toString()]') == [0, 0, ''], "let go clearly outside: shut, the level as it was; no scroll, no menu of the browser's, no text picked")
+    slide(hx, hy, 180, hy - 200); Q.wait_for_function("() => document.querySelector('[data-level-cover] [data-lit]').dataset.levelPick === 'low'"); touch('touchEnd'); shut_(); check(level_() == 'low' and Q.evaluate('() => [window.__sc, window.__menu, getSelection().toString()]') == [0, 0, ''], "let go clearly outside: shut, the level as it was; no scroll, no menu of the browser's, no text picked")
     buzz = Q.evaluate('() => window.__buzz'); check(buzz[0] == 12 and 1 <= buzz.count(5) <= 4, f'a small tick as the level under the finger changes ({buzz})')
     px, py = held_(); slide(px, py, hx, hy); touch('touchCancel'); shut_(); one_ = level_()
     px, py = held_(); slide(px, py, hx, hy); cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': hx, 'y': hy, 'id': 0}, {'x': 100, 'y': 300, 'id': 1}]}); shut_(); touch('touchEnd'); two_ = level_()
@@ -1341,11 +1376,12 @@ try:
     # item 3: the model's list, on the finger's up (corecat's)
     x, y = mid('#model'); touch('touchStart', x, y); Q.wait_for_timeout(120); down_ = Q.locator('[role=menu]').count(); touch('touchEnd'); expect(Q.locator('[role=menu]')).to_be_visible(); check(down_ == 0, f"a phone: the model's list opens as the finger lifts, not as it comes down ({down_})")
     # items 12, 13: frames
-    FakeOllama.installed.append('pop2:latest'); G.click('#side-settings'); G.wait_for_selector('#my-keys'); G.click('#open-server'); G.wait_for_selector('#edit-settings'); G.wait_for_timeout(400)
+    FakeOllama.installed.append('pop2:latest'); settings_(G); G.wait_for_selector('#my-keys'); G.click('#open-server'); G.wait_for_selector('#edit-settings'); G.wait_for_timeout(400)
     REC = """([act, sels, ms]) => new Promise((done) => { const out = [], t0 = performance.now(); document.querySelector(act).click(); const f = () => { out.push(sels.map((s) => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return [r.left, r.width, r.height, r.right].map((n) => Math.round(n * 10) / 10) })); performance.now() - t0 < ms ? requestAnimationFrame(f) : done(out) }; requestAnimationFrame(f) })"""
     def one_way(v, up, big): d = [b - a for a, b in zip(v, v[1:])]; s = 1 if up else -1; moving = [x * s for x in d if abs(x) > 0.05]; return all(x > 0 for x in moving) and len(moving) >= 5 and moving[-1] <= big, moving[-3:]
+    # (the settings file is under Advanced now (task 56): its own section grows, not Ollama's box)
     for up in (True, False):
-        rows = G.evaluate(REC, ['#edit-settings', ['[data-source=ollama]'], 700]); ok_, end_ = one_way([r[0][2] for r in rows], up, 6); check(ok_, f"the settings file {'opened' if up else 'shut'}: the box's height in one movement to its end (its last steps: {end_})")
+        rows = G.evaluate(REC, ['#edit-settings', ['#settings-file-part'], 700]); ok_, end_ = one_way([r[0][2] for r in rows], up, 6); check(ok_, f"the settings file {'opened' if up else 'shut'}: the box's height in one movement to its end (its last steps: {end_})")
         G.wait_for_timeout(200)
     for up in (True, False):
         if up: rows = G.evaluate(REC, ['#open-search', ['#server', '#search-side', '#library-q', '#server [data-scroller]'], 700]); G.wait_for_timeout(200); shot(G, 'split.png')
@@ -1355,13 +1391,23 @@ try:
     # the model search: every source at once, each row saying where it is from; the popular ones while nothing is typed
     lib_ = lambda name, on: (pathlib.Path(data, name).touch() if on else pathlib.Path(data, name).unlink(missing_ok=True))
     G.click('#open-search'); expect(G.locator('#popular')).to_have_text('Popular models', timeout=10_000); pop_ = G.locator('#library-popular [data-found]').evaluate_all("(x) => x.map((e) => [e.querySelector('[data-rank]').textContent, e.dataset.found, e.querySelector('[data-count]').textContent, e.querySelector('[data-page]').textContent])"); check([x[:2] for x in pop_] == [['1', 'tinyllm'], ['2', 'pop2'], ['3', 'pop3'], ['4', 'pop4'], ['5', 'pop5']] and pop_[0][2] == '121.9M pulls' and {x[3] for x in pop_} == {'Ollama'} and G.locator('#library-popular [data-found=pop2] [data-have]').count() == 1, f'nothing typed: the five most popular that chat, the source\'s own order and figures; one the server has says so ({pop_[:2]})'); shot(G, 'popular.png')
-    box_ = G.locator('#get-model [data-shown]').bounding_box(); rows_ = lambda: G.locator('#library-found [data-found]').evaluate_all("(x) => x.map((e) => [e.dataset.from, e.dataset.found])")
+    box_ = G.locator('#get-model > [data-shown]').bounding_box(); rows_ = lambda: G.locator('#library-found [data-found]').evaluate_all("(x) => x.map((e) => [e.dataset.from, e.dataset.found])")
     lib_('hf-slow', True); G.fill('#library-q', 'neat'); expect(G.locator('#library-found [data-found]')).to_have_count(2, timeout=10_000); check({r[0] for r in rows_()} == {'ollama'} and G.locator('#library-busy').count() == 1, 'the first source to answer shown at once, the other waited for'); row_ = G.locator('#library-found [data-found=neatllm]'); row_.hover(); y_ = row_.bounding_box()['y']; expect(G.locator('#library-said')).to_have_text('Still waiting for Hugging Face…', timeout=8_000)
     lib_('hf-slow', False); expect(G.locator('#library-found [data-found]')).to_have_count(4, timeout=10_000); G.wait_for_timeout(400); check(abs(row_.bounding_box()['y'] - y_) < 0.5 and rows_()[0] == ['ollama', 'neatllm'] and not any('embed' in r[1] for r in rows_()), f'the rest comes in after the row pointed at, which stays ({rows_()})'); expect(G.locator('#library-said')).to_have_text('')
     G.mouse.move(5, 5); G.fill('#library-q', 'tiny'); expect(G.locator('#library-found [data-found]')).to_have_count(4, timeout=10_000); G.wait_for_function("() => !document.querySelector('#library-busy')"); r_ = rows_(); check(r_.index(['hf', 'someone/tinyllm-GGUF']) - r_.index(['ollama', 'tinyllm']) == 1 and G.locator('[data-found="someone/tiny-chat-GGUF"] [data-count]').inner_text() == '5M downloads in 30 days' and G.locator('[data-found="someone/tinyllm-GGUF"] [data-page]').get_attribute('href') == 'https://huggingface.co/someone/tinyllm-GGUF' and G.locator('[data-found="someone/tinyllm-GGUF"] [data-page]').get_attribute('aria-label').startswith('Hugging Face'), f'the same name in both, side by side; each says where it is from, and what its figure counts ({r_})'); shot(G, 'sources.png')
     lib_('hf-slow', True); G.fill('#library-q', 'older'); expect(G.locator('[data-found=olderllm]')).to_be_visible(timeout=10_000); G.fill('#library-q', 'newer'); expect(G.locator('[data-found=newerllm]')).to_be_visible(timeout=10_000); lib_('hf-slow', False); expect(G.locator('[data-found="someone/newer-chat-GGUF"]')).to_be_visible(timeout=10_000); G.wait_for_timeout(300); check(not any('older' in r[1] for r in rows_()), 'a late answer to what was typed before is let go')
     lib_('hf-down', True); G.fill('#library-q', 'half'); expect(G.locator('#library-said')).to_have_text('Hugging Face didn’t answer.', timeout=10_000); check({r[0] for r in rows_()} == {'ollama'}, 'one source away: the other\'s, and a quiet line'); lib_('ollama-down', True); G.fill('#library-q', 'none'); expect(G.locator('#library-said')).to_have_text('Ollama, Hugging Face didn’t answer.', timeout=10_000); lib_('hf-down', False); lib_('ollama-down', False)
-    G.fill('#library-q', ''); expect(G.locator('#library-popular [data-found]')).to_have_count(5); b2_ = G.locator('#get-model [data-shown]').bounding_box(); check(abs(b2_['y'] - box_['y']) < 1 and abs(b2_['height'] - box_['height']) < 1, 'the box emptied: the popular ones again, the panel as high as it was')
+    # before a row is opened: the best any of its variants does here; nothing that runs here, or nothing to get: said, and it doesn't open
+    G.fill('#library-q', 'tiny'); row_ = G.locator('#library-found [data-found=tinyllm]'); expect(row_).to_have_attribute('data-best', re.compile('^(gpu|ram)$'), timeout=10_000); expect(row_.locator('[data-fit]')).to_have_text(re.compile('Fits the GPU|In memory'))
+    check(G.locator('[data-found="someone/tinyllm-GGUF"]').get_attribute('data-best') in ('gpu', 'ram') and row_.locator('button').first.get_attribute('aria-disabled') is None, "a found model's best fit shown before it's opened, from either source")
+    for q_, best_, says_ in (('huge', 'no', 'Too big for this server'), ('bare', 'none', 'Nothing to get here')):
+        G.fill('#library-q', q_); row_ = G.locator(f'#library-found [data-found={q_}llm]'); expect(row_).to_have_attribute('data-best', best_, timeout=10_000); expect(row_.locator('[data-fit]')).to_have_text(says_); b_ = row_.locator('button').first
+        b_.click(force=True); G.wait_for_timeout(300); page_ = row_.locator('[data-page]')  # (force: Playwright waits on aria-disabled; a person's click comes all the same)
+        check(row_.locator('[data-variants]').count() == 0 and row_.get_attribute('data-open') is None and b_.get_attribute('aria-disabled') == 'true' and b_.get_attribute('aria-expanded') is None and b_.evaluate('(e) => getComputedStyle(e).cursor') == 'not-allowed'
+              and page_.get_attribute('href') == f'https://ollama.com/library/{q_}llm' and page_.is_enabled(), f'{best_}: "{says_}", the row doesn\'t open, its page still linked')
+    shot(G, 'no-fit.png'); G.fill('#library-q', 'odd'); row_ = G.locator('#library-found [data-found=oddllm]'); expect(row_).to_have_attribute('data-best', '', timeout=10_000)
+    check(row_.locator('[data-fit]').count() == 0 and row_.locator('button').first.get_attribute('aria-disabled') is None and row_.locator('button').first.get_attribute('aria-expanded') == 'false', 'its variants not to be had: unknown, nothing said, it opens as before')
+    G.fill('#library-q', ''); expect(G.locator('#library-popular [data-found]')).to_have_count(5); check(G.locator('#library-popular [data-found=pop2]').get_attribute('data-best') in ('gpu', 'ram'), 'the popular ones too say their best fit'); b2_ = G.locator('#get-model > [data-shown]').bounding_box(); check(abs(b2_['y'] - box_['y']) < 1 and abs(b2_['height'] - box_['height']) < 1, 'the box emptied: the popular ones again, the panel as high as it was')
     for from_, id_, tag_ in (('hf', 'someone/tiny-chat-GGUF', 'hf.co/someone/tiny-chat-GGUF:Q4_K_M'), ('ollama', 'about-tiny', 'tinyllm:1b')):
         G.fill('#library-q', 'tiny'); G.locator(f'[data-from={from_}][data-found="{id_}"] button').first.click(); v_ = G.locator(f'[data-found="{id_}"] [data-variant="{tag_}"]'); expect(v_).to_be_visible(timeout=10_000)
         if v_.get_by_role('button').count(): v_.get_by_role('button', name='Get').click()
@@ -1383,12 +1429,12 @@ try:
     Y.wait_for_function("() => !document.querySelector('#turns[data-busy]')"); Y.click('[data-ask-again]'); expect(Y.locator('#turns .answer').last).to_have_text('Again.', timeout=30_000); check(Y.locator('[data-lost]').count() == 0, 'and asked again from there'); Y.context.close()
     # web search, set up by the admin: what it downloads said first, then how far, then running; tried; its engines
     web_ = lambda name, on: (pathlib.Path(data, name).touch() if on else pathlib.Path(data, name).unlink(missing_ok=True))
-    check(G.locator('#web').count() == 0, 'no web search on the server: nothing of it by the message box'); web_('dl-slow', True); G.click('#side-settings'); G.wait_for_selector('#my-keys'); G.click('#open-server'); expect(G.locator('#web-turn-on')).to_be_visible(timeout=10_000)
+    check(G.locator('#web').count() == 0, 'no web search on the server: nothing of it by the message box'); web_('dl-slow', True); settings_(G); G.wait_for_selector('#my-keys'); G.click('#open-server'); expect(G.locator('#web-turn-on')).to_be_visible(timeout=10_000)
     plan_ = G.locator('[data-web-plan]').inner_text(); check('dl.example' in plan_ and 'AGPL-3.0-or-later' in plan_ and 'Nothing is downloaded before you press' in plan_ and not pathlib.Path(data, 'askcat-searxng').exists(), f'turning it on says first what it downloads, from where and under what licence ({plan_[:120]})'); G.locator('#web-turn-on').scroll_into_view_if_needed(); shot(G, 'web-plan.png')
     G.click('#web-turn-on'); expect(G.locator('#web-job')).to_be_visible(); G.click('#web-cancel'); expect(G.locator('#web-turn-on')).to_be_visible(timeout=10_000); check(True, 'called off on its way'); web_('dl-slow', False)
     # what can't be, in the admin's language: a file that isn't the one, a folder nothing may be run from (said before anything is downloaded)
     web_('dl-bad', True); G.click('#web-turn-on'); expect(G.locator('#web-failed')).to_have_text('Failed: what was downloaded isn’t what was expected, so none of it was used', timeout=15_000); web_('dl-noexec', True)
-    K_ = browse('ko-KR'); connect(K_, 'boss'); K_.goto(home + '?code=an-old-one'); expect(K_.locator('#side-settings')).to_be_visible(timeout=15_000); K_.click('#side-settings'); K_.wait_for_selector('#my-keys'); K_.click('#open-server'); expect(K_.locator('#web-cannot')).to_contain_text('서버의 데이터 폴더(/data)가 noexec로', timeout=10_000); expect(K_.locator('#web-failed')).to_have_text('실패: 내려받은 파일이 예상한 것과 달라서 쓰지 않았어요'); check(K_.locator('#web-turn-on').count() == 0, 'what stops it is said in Korean too, in place of the button'); K_.locator('#web-cannot').scroll_into_view_if_needed(); shot(K_, 'web-cannot.png'); K_.context.close()
+    K_ = browse('ko-KR'); connect(K_, 'boss'); K_.goto(home + '?code=an-old-one'); expect(K_.locator('#side-settings')).to_be_visible(timeout=15_000); settings_(K_); K_.wait_for_selector('#my-keys'); K_.click('#open-server'); expect(K_.locator('#web-cannot')).to_contain_text('서버의 데이터 폴더(/data)가 noexec로', timeout=10_000); expect(K_.locator('#web-failed')).to_have_text('실패: 내려받은 파일이 예상한 것과 달라서 쓰지 않았어요'); check(K_.locator('#web-turn-on').count() == 0, 'what stops it is said in Korean too, in place of the button'); K_.locator('#web-cannot').scroll_into_view_if_needed(); shot(K_, 'web-cannot.png'); K_.context.close()
     web_('dl-bad', False); web_('dl-noexec', False); G.click('#web-turn-on'); expect(G.locator('#web-state')).to_have_text('Running', timeout=20_000)
     G.fill('#web-try', 'a word'); G.click('#web-try-go'); expect(G.locator('#web-tried li')).to_have_count(4, timeout=10_000); expect(G.locator('[data-engine=duckduckgo] [data-said=no]')).to_be_visible(); expect(G.locator('[data-engine="google cse"] [data-said=ok]')).to_be_visible(); G.locator('#web-engines').scroll_into_view_if_needed(); shot(G, 'web-on.png'); check(True, 'installed, running, tried; which engines answered')
     for d_ in ('#server', '#settings'): G.keyboard.press('Escape'); expect(G.locator(d_)).to_have_count(0)
@@ -1398,7 +1444,7 @@ try:
     expect(G.locator('[data-web=folded]')).to_contain_text('Read 2 pages', timeout=20_000); idle_(G); ids_ = G.evaluate("() => location.hash.slice(6)"); expect(G.locator('#turns .answer')).to_have_text('The rate is 2.51. It was raised2.'); c_ = G.locator('#turns [data-cite]').evaluate_all("(x) => x.map((e) => [e.textContent, e.href, e.title])"); check(c_ == [['1', 'https://two.example/', 'Two <b>page'], ['2', 'https://one.example/', 'One <b>page']], f'live, step by step; then folded to how many it read; its numbers open the pages, one it made up gone ({c_})')
     G.click('[data-web-toggle]'); expect(G.locator('[data-web-steps] [data-step]')).to_have_count(4); check(G.locator('[data-step=read][data-state=failed]').count() == 1 and 'couldn’t be read' in G.locator('[data-step=read][data-state=failed]').inner_text() and G.locator('[data-web-steps] b').count() == 0, 'unfolded: each page, and the one that could not be read; a title with HTML in it is only words'); G.wait_for_function("() => document.querySelectorAll('[data-site-icon]').length >= 2 && [...document.querySelectorAll('[data-site-icon]')].every((e) => e.src.startsWith('data:image/png'))", timeout=10_000); check(not any(__import__('urllib.parse').parse.urlsplit(u).hostname.endswith('.example') for u in asked_ if '://' in u and u.startswith('http')), "the sites' icons by way of the server: the page asked no site"); shot(G, 'web-done.png')
     H.wait_for_function("(id) => window.__askcatData()[id]?.turns[1]?.web?.sources.length === 2", arg=ids_); H.locator(f'[data-chat="{ids_}"]').click(); expect(H.locator('#turns [data-cite]')).to_have_count(2); expect(H.locator('[data-web=folded]')).to_contain_text('Read 2 pages'); check(True, 'kept with the chat: the same in another browser')
-    G.context.grant_permissions(['clipboard-read', 'clipboard-write']); G.locator('#turns .answer').click(button='right', position={'x': 20, 'y': 8}); G.get_by_role('menuitem', name='Copy as Markdown').click(); G.wait_for_function("() => navigator.clipboard.readText().then((x) => x.includes('Sources:'))"); md_ = G.evaluate('navigator.clipboard.readText()'); G.locator('[data-turn] [data-copy]').last.click(); G.wait_for_function("() => navigator.clipboard.readText().then((x) => x.includes('— https'))"); tx_ = G.evaluate('navigator.clipboard.readText()'); check(md_ == 'The rate is 2.5 [1]. It was raised[2].\n\nSources:\n1. [Two <b>page](https://two.example/)\n2. [One <b>page](https://one.example/)' and '2.5[1]' in tx_ and '2. One <b>page — https://one.example/' in tx_, f'copied with the pages its numbers point to ({md_!r})')
+    G.context.grant_permissions(['clipboard-read', 'clipboard-write']); G.locator('#turns .answer').click(button='right', position={'x': 20, 'y': 8}); G.get_by_role('menuitem', name='Copy as Markdown').click(); G.wait_for_function("() => navigator.clipboard.readText().then((x) => x.includes('Sources:'))"); md_ = G.evaluate('navigator.clipboard.readText()'); G.locator('[data-turn] [data-copy]').last.click(); G.wait_for_function("() => navigator.clipboard.readText().then((x) => x.includes('— https') && x.includes('2.5[1]') && x.includes('2. One <b>page — https://one.example/'))", timeout=10_000); tx_ = G.evaluate('navigator.clipboard.readText()'); check(md_ == 'The rate is 2.5 [1]. It was raised[2].\n\nSources:\n1. [Two <b>page](https://two.example/)\n2. [One <b>page](https://one.example/)' and '2.5[1]' in tx_ and '2. One <b>page — https://one.example/' in tx_, f'copied with the pages its numbers point to ({md_!r}, {tx_!r})')
     G.keyboard.press('Control+f'); G.fill('#find-q', '2.5. It was'); expect(G.locator('#find-count')).to_have_text('1 found'); G.locator('[data-hit]').click(); G.wait_for_function(LIT_); G.keyboard.press('Escape'); check(True, 'found across a number, as it reads')
     ask(G, 'again please'); expect(G.locator('#turns .answer').last).to_have_text('Again.', timeout=15_000); idle_(G); sent_ = [m['content'] for m in FakeOllama.last['messages'] if m['role'] == 'assistant']; check(sent_ == ['The rate is 2.5. It was raised.'] and [t_['function']['name'] for t_ in FakeOllama.last['tools']] == ['web_search', 'read_page', 'show_chart', 'show_function', 'show_3d', 'show_figure', 'draw_picture'], 'asked on: the answer without its numbers')
     # never, kept with the chat; a model that can't; stopped on its way
@@ -1433,10 +1479,10 @@ try:
     # a temporary chat asks in its own page alone
     G.locator('#new-chat').click(); G.wait_for_selector('#empty'); G.click('#temp-chat'); mode_('Ask each time'); ask(G, 'look up a secret'); expect(card_()).to_have_count(1, timeout=15_000); check(boss.get('/api/askcat/asks').json()['asks'] == [], 'a temporary chat: asked in its own page alone'); card_().locator('[data-say=no]').click(); idle_(G); G.click('#temp-chat'); G.get_by_role('menuitem').last.click(); G.click('#temp-end'); expect(G.locator('#temp-leave')).to_have_count(0); G.wait_for_selector('#empty'); check(G.locator('#mode').get_attribute('data-mode') == 'read', 'a mode picked for one new chat is that one\'s: the next starts with the account\'s'); mode_('Ask each time')
     # what new chats start with; the furthest an admin lets an account go
-    G.click('#side-settings'); G.wait_for_selector('#new-mode'); shot(G, 'new-mode.png'); G.locator('#new-mode button').click(); G.get_by_role('menuitemradio', name='Plan only').click(); expect(G.locator('[role=menu]')).to_have_count(0); expect(G.locator('#new-mode button')).to_contain_text('Plan only'); G.keyboard.press('Escape'); expect(G.locator('#settings')).to_have_count(0); G.locator('#new-chat').click(); G.click('#model'); G.get_by_role('menuitemradio', name='vis-1').first.click(); expect(G.locator('#mode')).to_have_attribute('data-mode', 'plan', timeout=10_000); boss.put('/api/askcat/mode', json={'mode': 'read'}).raise_for_status(); check(True, 'what a new chat starts with, set in Settings')
+    settings_(G, 'chats'); G.wait_for_selector('#new-mode'); shot(G, 'new-mode.png'); G.locator('#new-mode button').first.click(); G.get_by_role('menuitemradio', name='Plan only').click(); expect(G.locator('[role=menu]')).to_have_count(0); expect(G.locator('#new-mode button').first).to_contain_text('Plan only'); G.keyboard.press('Escape'); expect(G.locator('#settings')).to_have_count(0); G.locator('#new-chat').click(); G.click('#model'); G.get_by_role('menuitemradio', name='vis-1').first.click(); expect(G.locator('#mode')).to_have_attribute('data-mode', 'plan', timeout=10_000); boss.put('/api/askcat/mode', json={'mode': 'read'}).raise_for_status(); check(True, 'what a new chat starts with, set in Settings')
     me_m = next(a for a in boss.get('/api/askcat/admin').json()['accounts'] if a['username'] == 'boss')['id']; boss.put(f'/api/askcat/admin/accounts/{me_m}/most', json={'most': 'ask'}).raise_for_status(); G.reload(); G.wait_for_selector('#mode'); G.click('#mode'); expect(G.get_by_role('menuitemradio', name='Read by itself')).to_have_attribute('aria-disabled', 'true', timeout=10_000); G.keyboard.press('Escape'); boss.put(f'/api/askcat/admin/accounts/{me_m}/most', json={'most': 'all'}).raise_for_status(); check(True, "past the admin's furthest: shown, not to be chosen")
     # a phone, in Korean
-    Q.set_viewport_size({'width': 360, 'height': 740}); Q.reload(); Q.wait_for_selector('#mode'); Q.click('#model'); Q.get_by_role('menuitemradio', name='vis-1').first.click(); mode_('매번 묻기', Q); ask(Q, 'look up by phone'); expect(card_(Q)).to_be_visible(timeout=15_000); b_ = [card_(Q).bounding_box(), *(x.bounding_box() for x in Q.locator('[data-say]').all())]; check(all(x['x'] >= 0 and x['x'] + x['width'] <= 360 for x in b_), 'on a phone the card and its buttons fit'); shot(Q, 'ask-phone.png'); card_(Q).locator('[data-say=no]').click(); expect(card_(Q)).to_have_count(0)
+    Q.set_viewport_size({'width': 360, 'height': 740}); Q.reload(); Q.wait_for_selector('#mode'); Q.click('#model'); Q.get_by_role('menuitemradio', name='vis-1').first.click(); mode_('매번 묻기', Q); Q.fill('#ask', 'look up by phone'); Q.click('#send'); expect(card_(Q)).to_be_visible(timeout=15_000); b_ = [card_(Q).bounding_box(), *(x.bounding_box() for x in Q.locator('[data-say]').all())]; check(all(x['x'] >= 0 and x['x'] + x['width'] <= 360 for x in b_), 'on a phone the card and its buttons fit'); shot(Q, 'ask-phone.png'); card_(Q).locator('[data-say=no]').click(); expect(card_(Q)).to_have_count(0)
     G.evaluate("(id) => { location.hash = '#chat/' + id }", ids_)
     G.click('#model'); G.get_by_role('menuitemradio', name='tiny-1').click(); expect(G.locator('#web')).to_have_attribute('data-web-mode', 'unable'); check(G.locator('#web').get_attribute('title') == 'This model can’t search the web.', "a model that takes no tools says it can't")
     # the message box's row on narrow phones, in both languages: with nothing on its way, and with an answer on its way (held by a card) and something typed, so Stop and Send are both there
@@ -1477,7 +1523,7 @@ try:
         'its menu open': lambda: (rc_(2), D_()), 'its menu open, the pointer on another row': lambda: (rc_(2), other_(), D_()), 'its menu shut again': lambda: (rc_(2), shut_(), D_()),
         'its menu shut, the pointer on another row': lambda: (rc_(2), shut_(), other_(), D_()), 'a Hangul keyboard (ㅇ)': lambda: (rc_(2), raw_('ㅇ', 'KeyD')), 'its IME (Process), the menu shut': lambda: (rc_(2), shut_(), raw_('Process', 'KeyD')), 'Caps Lock': lambda: (rc_(2), raw_('D', 'KeyD')),
         'after the find panel': lambda: (between_(lambda: (T.click('#find-open'), expect(T.locator('#find-q')).to_be_focused()), lambda: (T.keyboard.press('Escape'), expect(T.locator('#find-pane')).to_have_count(0))), D_()),
-        'after Settings': lambda: (between_(lambda: (T.click('#side-settings'), T.wait_for_selector('#my-keys')), lambda: (T.keyboard.press('Escape'), expect(T.locator('#settings')).to_have_count(0))), D_()),
+        'after Settings': lambda: (between_(lambda: (settings_(T), T.wait_for_selector('#my-keys')), lambda: (T.keyboard.press('Escape'), expect(T.locator('#settings')).to_have_count(0))), D_()),
         'after the trash': lambda: (between_(lambda: (T.click('#trash-row'), T.wait_for_selector('#trash')), lambda: (T.keyboard.press('Escape'), expect(T.locator('#trash')).to_have_count(0))), D_()),
     }
     bad_ = []
@@ -1526,7 +1572,7 @@ try:
     def everywhere_(word):  # (any file of the server's: the database, its journal, the stored files)
         w = word.encode(); return sorted({p.name for p in pathlib.Path(data).rglob('*') if p.is_file() and not p.is_symlink() and w in p.read_bytes()})
     here_ = lambda word: T.evaluate("async (w) => [JSON.stringify(await window.__askcatKept() ?? null).includes(w), JSON.stringify({ ...localStorage }).includes(w), JSON.stringify({ ...sessionStorage }).includes(w), location.href.includes(w)]", word); there_ = lambda word: U.evaluate('(w) => JSON.stringify(window.__askcatData()).includes(w)', word)
-    row_(1).click(); T.wait_for_function("() => location.hash === '#chat/ky-1'"); b_ = [T.locator(x).bounding_box()['x'] for x in ('#find-open', '#temp-chat')]; T.click('#temp-chat'); expect(T.locator('#temp-line')).to_contain_text('It isn’t saved'); T.wait_for_timeout(450); shot(T, 'temp-empty.png')
+    row_(1).click(); T.wait_for_function("() => location.hash === '#chat/ky-1'"); b_ = [T.locator(x).bounding_box()['x'] for x in ('#find-open', '#temp-chat')]; T.click('#temp-chat'); expect(T.locator('#temp-line')).to_contain_text('it’s gone with its files'); T.wait_for_timeout(450); shot(T, 'temp-empty.png')
     lit_ = T.get_attribute('#temp-chat', 'aria-pressed'); T.click('#temp-chat'); expect(T.locator('#temp-line')).to_have_count(0); off_ = T.get_attribute('#temp-chat', 'aria-pressed'); T.click('#temp-chat'); expect(T.locator('#temp-line')).to_be_visible(); check(b_[0] < b_[1] and (lit_, off_) == ('true', 'false') and T.evaluate('() => location.hash') == '', 'its button, after the others: from a chat to an empty temporary one; pressed there, an ordinary one, and back')
     n_ = T.locator('#chat-list [role=tree] [data-chat]').count(); T.click('#model'); T.get_by_role('menuitemradio', name='tiny-1').click(); T.set_input_files('#attach-input', {'name': 'giraffe.txt', 'mimeType': 'text/plain', 'buffer': b'quokka notes'}); expect(T.locator('#attached')).to_contain_text('giraffe.txt'); T.wait_for_function("() => !document.querySelector('#attached .animate-spin')"); T.fill('#ask', 'again zebrafish'); expect(T.locator('#send')).to_be_enabled(timeout=10_000); T.keyboard.press('Enter'); expect(T.locator('#turns .answer')).to_have_text('It is unknown.', timeout=20_000); idle_(T)
     expect(T.locator('#followups button')).not_to_have_count(0, timeout=20_000); check(True, 'what might be said next is suggested in it too'); expect(T.locator('#temp-title')).to_have_text('Temporary chat')
@@ -1560,14 +1606,16 @@ try:
     T.locator('[data-chat=lg]').click(); expect(T.locator('#turns [data-turn]')).to_have_count(500, timeout=20_000); T.evaluate("() => { const e = document.querySelector('#turns').closest('[data-scroller]'); e.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); e.scrollTop = e.scrollHeight / 2 }"); T.wait_for_timeout(1500)
     REC = """([acts, ms]) => new Promise((done) => { const q = (s) => document.querySelector(s), r = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height, +getComputedStyle(e).opacity] }, out = [], t0 = performance.now(); let i = 0
       const bar = [...q('header').querySelectorAll('button')]
-      const look = (now) => { while (i < acts.length && now - t0 >= acts[i][1]) q(acts[i++][0]).click(); out.push({ t: now - t0, bar: bar.map(r), head: r(q('header')), box: r(q('[data-find-box]')), n: document.querySelectorAll('[data-find-box]').length, col: r(q('#turns')), panel: r(q('#chat-panel')), focus: document.activeElement.id, list: r(q('[data-find-list]')), top: q('#turns').closest('[data-scroller]').scrollTop }); now - t0 < ms ? requestAnimationFrame(look) : done(out) }
+      const look = (now) => { while (i < acts.length && now - t0 >= acts[i][1]) q(acts[i++][0]).click(); out.push({ t: now - t0, bar: bar.map(r), head: r(q('header')), btn: r(q('#find-open')), box: r(q('[data-find-box]')), n: document.querySelectorAll('[data-find-box]').length, col: r(q('#turns')), panel: r(q('#chat-panel')), focus: document.activeElement.id, list: r(q('[data-find-list]')), top: q('#turns').closest('[data-scroller]').scrollTop }); now - t0 < ms ? requestAnimationFrame(look) : done(out) }
       requestAnimationFrame(look) })"""
-    def rec_(sel, ms): T.hover(sel); T.wait_for_timeout(700); T.evaluate('(a) => { window.__rec = (' + REC + ')(a) }', [[], ms]); T.mouse.down(); T.mouse.up(); return T.evaluate('() => window.__rec')
+    # (settled first: the fonts in, and the bar where it stays for two frames running (it was measured mid-move once, 1.8 px off))
+    SETTLED = "(sel) => document.fonts.ready.then(() => new Promise((r) => { const at = () => JSON.stringify(document.querySelector(sel).getBoundingClientRect()); let was = at(), n = 0; const look = () => { const now = at(); n = now === was ? n + 1 : 0; was = now; n >= 2 ? r(true) : requestAnimationFrame(look) }; requestAnimationFrame(look) }))"
+    def rec_(sel, ms): T.hover(sel); T.wait_for_timeout(700); T.wait_for_function(SETTLED, arg=sel); T.evaluate('(a) => { window.__rec = (' + REC + ')(a) }', [[], ms]); T.mouse.down(); T.mouse.up(); return T.evaluate('() => window.__rec')
     off_ = lambda rows: max(abs(a[k] - b[k]) for r in rows for a, b in zip(r['bar'] + [r['head']], rows[0]['bar'] + [rows[0]['head']]) for k in range(4))
     gaps_ = lambda rows: sorted((round(b['t'] - a['t'], 1) for a, b in zip(rows, rows[1:])), reverse=True)
     for w_ in (1280, 1920):
-        T.set_viewport_size({'width': w_, 'height': 800}); T.wait_for_timeout(400); f_ = T.evaluate("() => { const b = document.querySelector('#find-open').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2] }")
-        rows = rec_('#find-open', 1200); box_ = [r['box'] for r in rows if r['box']]; wide_ = [b[2] for b in box_]; peak_ = wide_.index(max(wide_)); col_ = [r['col'][0] for r in rows]; c0_ = box_[0]; last_b = box_[-1]; pan_ = rows[-1]['panel']
+        T.set_viewport_size({'width': w_, 'height': 800}); T.wait_for_timeout(400)
+        rows = rec_('#find-open', 1200); box_ = [r['box'] for r in rows if r['box']]; b0_ = next(r['btn'] for r in rows if r['box']); f_ = [b0_[0] + b0_[2] / 2, b0_[1] + b0_[3] / 2]; wide_ = [b[2] for b in box_]; peak_ = wide_.index(max(wide_)); col_ = [r['col'][0] for r in rows]; c0_ = box_[0]; last_b = box_[-1]; pan_ = rows[-1]['panel']  # (f_: the button where it is in the very frame the circle first is)
         check(off_(rows) <= 0.5, f'{w_}: nothing in the bar moves ({off_(rows):.2f}px)'); check(abs(c0_[0] + c0_[2] / 2 - f_[0]) <= 1 and abs(c0_[1] + c0_[3] / 2 - f_[1]) <= 1.5 and abs(c0_[2] - c0_[3]) <= 0.5 and rows[-1]['n'] == 1, f'{w_}: a circle, right on the button ({[round(x, 1) for x in c0_]}, {[round(x, 1) for x in f_]})')
         check(all(b >= a - 0.2 for a, b in zip(wide_[:peak_], wide_[1:peak_ + 1])) and last_b[2] * 1.01 < max(wide_) < last_b[2] * 1.2 and len({round(b[3], 1) for b in box_}) == 1 and pan_[0] < last_b[0] and last_b[0] + last_b[2] < pan_[0] + pan_[2] and last_b[1] >= 48, f'{w_}: it only widens, past its width ({max(wide_):.0f}) and back ({last_b[2]:.0f}), as high as it was, in the panel')
         from_ = next(i for i, r in enumerate(rows) if r['box']); focus_, step_, tops_ = next((i for i, r in enumerate(rows) if r['focus'] == 'find-q'), 99) - from_, max(b - a for a, b in zip(col_, col_[1:])), max(r['top'] for r in rows) - min(r['top'] for r in rows)
@@ -1834,8 +1882,10 @@ try:
     # a narrow phone: the model's name, and Reasoning as its icon, lit and told with its level; both where there's room
     for tongue_, lang_ in (('en', 'en-US'), ('ko', 'ko-KR')):
         NP = browser.new_context(locale=lang_, viewport={'width': 320, 'height': 640}, has_touch=True, is_mobile=True, device_scale_factor=2); NP.add_init_script(f"if (top === self) localStorage.setItem('askcat:hub', {json.dumps(HUB)})"); N_ = NP.new_page(); N_.goto(home); connect(N_, 'boss'); N_.wait_for_selector('#empty'); N_.tap('#model'); N_.get_by_role('menuitemradio', name='vis-1').first.tap(); N_.tap('#think'); expect(N_.locator('#think')).to_have_attribute('data-level', 'medium'); seen_n = {}
+        # (measured once its fade is over: at 320, once, the Reasoning button was read mid-fade, as unlit)
+        STILL_N = "() => document.fonts.ready.then(() => new Promise((r) => { const look = () => (document.querySelector('#think').getAnimations().length || document.querySelector('#composer-row').getAnimations({ subtree: true }).length ? requestAnimationFrame(look) : requestAnimationFrame(() => r(true))); look() }))"
         for w_ in (320, 360, 390, 430):
-            N_.set_viewport_size({'width': w_, 'height': 700}); N_.wait_for_function("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))"); seen_n[w_] = N_.evaluate("() => { const m = document.querySelector('#model span'), k = document.querySelector('#think'), b = document.querySelector('#composer').getBoundingClientRect(); return [m.scrollWidth <= m.clientWidth + 1, k.textContent, k.getAttribute('aria-label'), getComputedStyle(k).backgroundColor !== 'rgba(0, 0, 0, 0)', [...document.querySelectorAll('#composer-row button')].filter((e) => e.id !== 'think-level').every((e) => e.getBoundingClientRect().right <= b.right)] }")
+            N_.set_viewport_size({'width': w_, 'height': 700}); N_.wait_for_function("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))"); N_.wait_for_function(STILL_N); seen_n[w_] = N_.evaluate("() => { const m = document.querySelector('#model span'), k = document.querySelector('#think'), b = document.querySelector('#composer').getBoundingClientRect(); return [m.scrollWidth <= m.clientWidth + 1, k.textContent, k.getAttribute('aria-label'), getComputedStyle(k).backgroundColor !== 'rgba(0, 0, 0, 0)', [...document.querySelectorAll('#composer-row button')].filter((e) => e.id !== 'think-level').every((e) => e.getBoundingClientRect().right <= b.right)] }")
         shot(N_, f'narrow-{tongue_}.png'); level_n = {'en': 'Reasoning: Medium', 'ko': '추론: 보통'}[tongue_]; check(all(v[0] and v[3] and v[4] and v[2] == level_n for v in seen_n.values()) and seen_n[430][1] != '', f'narrow phones, {tongue_}: the name whole, Reasoning lit and told by its level, its word where there is room ({seen_n})'); NP.close()
     # a model or a mode chosen while writing: the focus is back in the message box at once, and stays; from its button by a key, it's back on the button
     R_.fill('#ask', ''); R_.click('#ask'); typed_r = ''
@@ -1853,7 +1903,7 @@ try:
         go_r(); R_.keyboard.type('next words'); R_.input_value('#ask') == 'next words' or heard_r.append((what_r, R_.input_value('#ask'), R_.evaluate("() => document.activeElement.id || document.activeElement.tagName"))); idle_(R_); R_.fill('#ask', '')
     check(heard_r == [], f'after Stop, Try again and Continue, words typed at once are in the message box (not after: {heard_r})'); R_.click('#model'); R_.get_by_role('menuitemradio', name='tiny-1').first.click()
     # in Settings: off, then nobody; by itself only the server's own
-    R_.click('#side-settings'); R_.wait_for_selector('#suited-models'); R_.locator('#suited-models').scroll_into_view_if_needed(); shot(R_, 'suited.png'); R_.locator('#suited-models').get_by_role('button', name='For seeing pictures').click(); R_.get_by_role('menuitemradio', name='Off').click(); t_ = time.time()
+    settings_(R_); R_.wait_for_selector('#suited-models'); R_.click('#suited-open'); R_.locator('#suited-models [data-growing]').wait_for(state='detached'); R_.locator('#suited-models').scroll_into_view_if_needed(); shot(R_, 'suited.png'); R_.locator('#suited-models').get_by_role('button', name='For seeing pictures').click(); R_.get_by_role('menuitemradio', name='Off').click(); t_ = time.time()
     while boss.get('/api/askcat/server').json()['suits']['set'].get('see') != 'off' and time.time() - t_ < 10: R_.wait_for_timeout(50)
     R_.locator('#settings').get_by_role('button', name='Close').last.click(); expect(R_.locator('#settings')).to_have_count(0); R_.set_input_files('#attach-input', str(p_r)); expect(R_.locator('#other-model')).to_contain_text('no model set for it can', timeout=10_000); check(R_.locator('#use-another').count() == 1, 'off: said plainly, with another to be picked'); R_.click('#use-another'); R_.get_by_role('menuitemradio', name='vis-1').last.click(); expect(R_.locator('#other-model')).to_contain_text('vis-1 will answer this one'); boss.put('/api/askcat/suits', json={'kind': 'see', 'model': 'auto'}).raise_for_status(); FakeOllama.script = {}; R_.context.close()
 
@@ -1877,7 +1927,7 @@ try:
     boxes_('searching the chats', '#chat-search', lambda: I_.click('#search'), lambda: (I_.fill('#chat-search', ''), I_.click('#search-cancel'), I_.wait_for_function("() => document.querySelector('#search').getBoundingClientRect().width < 40")))
     boxes_("a chat's name", '[data-naming]', lambda: (I_.locator('[data-chat=ime]').first.click(), I_.keyboard.press('F2')), esc_('[data-naming]'))
     boxes_('a message changed', '[data-editing] textarea', lambda: (I_.locator('#turns [data-mine]').first.hover(), I_.locator('#turns [data-edit]').first.click()), lambda: (I_.click('#edit-cancel'), none_('[data-editing]')), '바다로 가자')
-    I_.click('#side-settings'); I_.wait_for_selector('#my-keys'); I_.click('#open-server'); I_.wait_for_selector('#open-search')
+    settings_(I_); I_.wait_for_selector('#my-keys'); I_.click('#open-server'); I_.wait_for_selector('#open-search')
     boxes_('the model search', '#library-q', lambda: (I_.click('#open-search'), I_.locator('#library-q').focus()), esc_('#library-q'))
     for d_ in ('#server', '#settings'): I_.keyboard.press('Escape'); none_(d_)
     I_.click('#new-chat'); I_.click('#model'); I_.get_by_role('menuitemradio', name='tiny-flux').first.click(); ask(I_, 'a boat'); expect(I_.locator('#turns [data-picture]')).to_have_count(1, timeout=30_000); idle_(I_); I_.locator('#turns [data-picture]').click()

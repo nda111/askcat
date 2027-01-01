@@ -153,7 +153,7 @@ export function FindPane({ chat, sheet, width, onClose }: { chat: Chat; sheet: b
         : <FindBox here={here} width={width}>{words}</FindBox>}
       <p id="find-count" role="status" className={cn('text-muted-foreground shrink-0 px-4 text-xs tabular-nums transition-opacity', re && total ? 'pt-1 pb-1.5 opacity-100' : 'h-0 opacity-0')}>{re && total ? (at >= 0 ? t('findOf', { at: String(at + 1), n: String(total) }) : t('foundN', { n: String(total) })) : ''}</p>
       <motion.div initial={{ opacity: 0, y: stillNow() || sheet ? 0 : -28 }} animate={{ opacity: 1, y: 0 }} transition={{ ...transitions.base, delay: stillNow() || sheet ? 0 : 0.26 }} className="flex min-h-0 flex-1 flex-col" data-find-list="">
-      <ScrollArea ref={list} firm slim className="min-h-0 flex-1">
+      <ScrollArea ref={list} slim className="min-h-0 flex-1">
         <div className="relative">
           <AnimatePresence mode="popLayout" initial={false}>
             {!re ? said('hint', t('findHint'), 'find-hint') : !total ? said('none', t('findNone'), 'find-none') : (

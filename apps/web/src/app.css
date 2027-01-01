@@ -76,3 +76,9 @@ input[type="search"]::-webkit-search-cancel-button { display: none; }
 .math-text .katex-display > .katex { text-align: left; white-space: nowrap; }
 .math-text[data-cut=x] { mask-image: linear-gradient(to right, black calc(100% - 2.5em), transparent); }
 .math-text[data-cut=y] { mask-image: linear-gradient(to bottom, black calc(100% - 1.4em), transparent); }
+/* The handwritten "Beta" at the wordmark's top right (icons.tsx's Wordmark; privacy.html draws the same): askcat's colour for small text,
+   a little tilted, out of the layout, so the name is where it'd be without it; under the side's search box once that's open */
+.askcat-beta { position: absolute; left: calc(100% + 1px); top: -1px; height: .6em; width: auto; color: var(--primary); rotate: -9deg; transform-origin: 0 100%; pointer-events: none; }
+/* The command window's cat beside the message box (a wide window): its speech bubble goes up over the cat's head, clear of the box's top
+   right (Command.tsx's useCatPlace sets how much; none when the cat is above the box or the bubble wouldn't reach it) */
+.corecat-command [data-command-bubble] { margin-bottom: calc(3rem + var(--askcat-bubble-lift, 0px)); }

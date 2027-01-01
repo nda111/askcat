@@ -1,10 +1,11 @@
 // Outside MCP servers (task 43, part 4): Settings → MCP servers, where a server is found in the official MCP Registry or given by its
 // address, looked at (what it says of itself, every tool with its kind and what it will be sent) before it's added, its key opened in
-// another browser, looked at again, removed; and its part of the message box's Apps menu (a list of its own, after the apps): each server
+// another browser, looked at again, removed; and the message box's MCP servers menu (Apps.tsx's McpPicker): each server
 // off, "Read only" (the tools that say readOnlyHint) or "All". What runs, and what's asked first, is the server's to say (mcpout.py, perm.py)
 import { Button } from '@corecat/ui/components/button'
 import type { Choice } from '@corecat/ui/components/choice-menu'
 import { confirm } from '@corecat/ui/components/confirm'
+import { Grows } from '@corecat/ui/components/grows'
 import { Input } from '@corecat/ui/components/input'
 import { Check, Globe, LockOpen, Plug, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -12,13 +13,14 @@ import { toast } from 'sonner'
 import type { McpOn } from './chats'
 import { t, type TextKey } from './i18n'
 import { addMcp, findMcp, lookMcp, lookMcpAgain, mcpOn, mcpPrograms, openMcpHere, refreshMcp, removeMcp, useMcpServers, type McpKind, type McpSeen, type McpServer, type McpStdio, type McpTool, type RegistryProgram, type RegistryServer } from './mcp'
-import { Section } from './Settings'
+import { More, Section } from './Settings'
+import { Scroll } from './scrolls'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 const NAME = /^[a-z][a-z0-9-]{0,23}$/
 const KIND: Record<McpKind, TextKey> = { read: 'mcpKindRead', change: 'mcpKindChange', lasting: 'mcpKindLasting' }
 
-// ---------- in the Apps menu: a list of its own ----------
+// ---------- in the message box's MCP servers menu ----------
 // (each server off by default; pressed, it's on as Read only, and set to Read only or All under it, as an app is (Apps.tsx))
 const MENU = 'mcp:', LEVEL = 'mcp-level:' // (mcp:<name> turns it on or off; mcp-level:<name>:<read|all> sets its level)
 
@@ -135,8 +137,8 @@ function AddServer({ start, onDone }: { start: Start | null; onDone: () => void 
         ))}
         <Button size="sm" variant="ghost" className="justify-self-start" id="mcp-head-add" onClick={() => setHeads([...heads, { name: '', value: '' }])}><Plus />{t('mcpHeaderAdd')}</Button>
       </div>
-      {!seen && <Button className="justify-self-end" id="mcp-look" disabled={busy || !ready} onClick={() => void look()}><Search />{busy ? t(program ? 'mcpInstalling' : 'mcpLooking') : t('mcpLook')}</Button>}
-      {seen && (
+      <Grows when={!seen} gap={10}><Button className="justify-self-end" id="mcp-look" disabled={busy || !ready} onClick={() => void look()}><Search />{busy ? t(program ? 'mcpInstalling' : 'mcpLooking') : t('mcpLook')}</Button></Grows>
+      <Grows when={!!seen} gap={10}>{seen && (
         <div className="grid gap-2" id="mcp-seen">
           <div>
             <p className="text-sm font-medium">{seen.title || seen.host} {seen.version && <span className="text-muted-foreground text-xs font-normal">{seen.version}</span>}</p>
@@ -146,13 +148,23 @@ function AddServer({ start, onDone }: { start: Start | null; onDone: () => void 
           {seen.stdio
             ? <p className="text-xs break-keep" id="mcp-runs">{t('mcpRuns', { command: seen.stdio.command ?? '', package: `${seen.stdio.type}:${seen.stdio.package}`, version: seen.stdio.version, net: t(seen.net ? 'mcpNet' : 'mcpNoNet') })}</p>
             : <p className="text-xs break-keep">{t('mcpWhatSent', { host: seen.host })}</p>}
+          {seen.stdio && !!seen.resolved?.length && (
+            <More id="mcp-installs" label={t('mcpInstalls', { n: String(seen.resolved.length) })}>
+                <Scroll className="max-h-40"><ul className="grid gap-0.5 font-mono text-xs">
+                {seen.resolved.map((x) => <li key={`${x.name}@${x.version}`} className="break-all" data-mcp-installs={x.name}>{x.name} {x.version} <span className="text-muted-foreground">{x.hash}</span></li>)}
+              </ul></Scroll>
+              </More>
+          )}
           <Tools tools={seen.tools} />
           <label className="grid gap-1 text-xs"><span className="text-muted-foreground">{t('mcpName')} <span className="opacity-70">({t('mcpNameHint')})</span></span>
             <Input id="mcp-name" value={name} onChange={(e) => setName(e.target.value.toLowerCase())} autoComplete="off" spellCheck={false} />
           </label>
-          <Button className="justify-self-end" id="mcp-add-it" disabled={busy || !NAME.test(name)} onClick={() => void add()}><Plus />{t('mcpAddIt')}</Button>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" id="mcp-add-cancel" onClick={onDone}>{t('cancel')}</Button>
+            <Button id="mcp-add-it" disabled={busy || !NAME.test(name)} onClick={() => void add()}><Plus />{t('mcpAddIt')}</Button>
+          </div>
         </div>
-      )}
+      )}</Grows>
     </div>
   )
 }
@@ -173,8 +185,8 @@ function Registry({ onUse }: { onUse: (s: RegistryServer, program?: RegistryProg
         <Input id="mcp-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('mcpFindHint')} aria-label={t('mcpFind')} className="h-8" autoComplete="off" spellCheck={false} />
         <Button size="sm" variant="outline" type="submit" disabled={busy || (q.trim().length > 0 && q.trim().length < 3)}><Search />{t('mcpFind')}</Button>
       </form>
-      {got && (
-        <ul className="flex max-h-72 flex-col divide-y overflow-y-auto rounded-md border text-xs">
+      <Grows when={!!got} gap={8}>{got && (
+        <Scroll className="max-h-72 rounded-md border"><ul className="flex flex-col divide-y text-xs">
           {!got.servers.length && <li className="text-muted-foreground px-2.5 py-2">{t('mcpFindNone')}</li>}
           {got.servers.map((s) => {
             const use = s.remotes.find((r) => r.ok), runs = !use && mcpPrograms() ? s.programs?.[0] : undefined
@@ -194,8 +206,8 @@ function Registry({ onUse }: { onUse: (s: RegistryServer, program?: RegistryProg
             )
           })}
           {got.next && <li className="px-2.5 py-1.5"><Button size="sm" variant="ghost" disabled={busy} onClick={() => void find(true)}>{t('mcpFindMore')}</Button></li>}
-        </ul>
-      )}
+        </ul></Scroll>
+      )}</Grows>
     </div>
   )
 }
@@ -218,7 +230,7 @@ export function McpSection() {
     setAdding({ url: r.url, heads: r.headers.map((h) => ({ name: h.name, value: h.value ?? '', about: h.about, secret: h.secret })), name: s.suggested, found: s.name })
   }
   return (
-    <Section id="mcp-servers" icon={<Plug />} title={t('mcpTitle')} text={t('mcpText')}>
+    <Section id="mcp-servers" icon={<Plug />} title={t('mcpTitle')} text={t('mcpText')} more={t('mcpMore')}>
       <ul className="flex flex-col divide-y rounded-lg border">
         {servers.length === 0 && <li className="text-muted-foreground px-3 py-2.5 text-sm">{t('mcpNone')}</li>}
         {servers.map((s) => (
@@ -235,15 +247,14 @@ export function McpSection() {
           </li>
         ))}
       </ul>
-      {adding !== false
-        ? <AddServer key={adding?.found ?? 'own'} start={adding} onDone={() => setAdding(false)} />
-        : (
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" id="mcp-add-open" onClick={() => setAdding(null)}><Plus />{t('mcpAdd')}</Button>
-            <Button variant="outline" id="mcp-find-open" onClick={() => setFinding(!finding)}><Search />{t('mcpFind')}</Button>
-          </div>
-        )}
-      {finding && adding === false && <Registry onUse={use} />}
+      <Grows when={adding !== false} gap={12}>{adding !== false && <AddServer key={adding?.found ?? 'own'} start={adding} onDone={() => setAdding(false)} />}</Grows>
+      <Grows when={adding === false} gap={12}>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" id="mcp-add-open" onClick={() => setAdding(null)}><Plus />{t('mcpAdd')}</Button>
+          <Button variant={finding ? 'secondary' : 'outline'} id="mcp-find-open" aria-expanded={finding} onClick={() => setFinding(!finding)}><Search />{t('mcpFind')}</Button>
+        </div>
+      </Grows>
+      <Grows when={finding && adding === false} gap={12}><Registry onUse={use} /></Grows>
     </Section>
   )
 }

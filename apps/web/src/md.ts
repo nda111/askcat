@@ -25,12 +25,24 @@ export function plain(md: string): string {
     else if (n.type === 'break') out += '\n'
     else if ('children' in n) { const block = BLOCKS.has(n.type); if (block) out += '\n'; for (const c of n.children) walk(c as Nodes); if (block) out += '\n' }
   }
-  walk(parser.parse(md) as Nodes)
+  walk(parser.parse(dollars(md)) as Nodes)
   return out.replace(/[ \t]+/g, ' ').replace(/ ?\n[\s]*/g, '\n').trim()
 }
 
 // ---------- a formula by its source ----------
 const FORMULA = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<![\\$])\$(?=\S)[^$\n]*[^\s$\\]\$(?![\d$])/g
+/** A $ that's no formula's (FORMULA's, outside code) kept as a sign: "$137.59에서 $138.49" is two prices, not maths between them. remark-math
+ *  takes any two $ on a line for maths within it; an escaped one it leaves be */
+export function dollars(text: string): string {
+  if (!text.includes('$')) return text
+  return text.split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`)/).map((part, i) => {
+    if (i % 2 || !part.includes('$')) return part
+    const lone = (bit: string) => bit.replace(/(?<!\\)\$/g, '\\$')
+    let out = '', at = 0
+    for (const m of part.matchAll(FORMULA)) { out += lone(part.slice(at, m.index)) + m[0]; at = m.index + m[0].length }
+    return out + lone(part.slice(at))
+  }).join('')
+}
 /** The formula that's at this letter of words not drawn (the person's own are shown as they typed them): its LaTeX, and whether it's one of its own line */
 export function formulaAt(text: string, at: number): { tex: string; block: boolean } | null {
   for (const m of text.matchAll(FORMULA)) if (at >= m.index && at <= m.index + m[0].length) { const two = !m[0].startsWith('$') || m[0].startsWith('$$'); return { tex: m[0].slice(two ? 2 : 1, two ? -2 : -1).trim(), block: m[0].startsWith('$$') || m[0].startsWith('\\[') } }
