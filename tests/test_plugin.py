@@ -1291,8 +1291,15 @@ o_ = ask_('other', prompt='x', chat=chat_); assert o_['chat'] == chat_, o_  # (n
 c.post(f"/api/other/_ask/{o_['run']}/stop"); till(lambda: ask_state(o_['run'], 'other')['done'], 'stopped')
 c.put('/api/askcat/mode', json={'mode': 'read'}).raise_for_status()
 # temporary (keep: false): nothing among the account's chats; asked on all the same, from memory
-n_ops = len(ops_all()); SCRIPT['f'] = lambda m, b: (f"Said {sum(x['role'] == 'user' for x in m)}.", []); t_ = ask_(prompt='Just now', keep=False); assert ask_over(t_['run'])['text'] == 'Said 1.'
-t2_ = ask_(prompt='And now', keep=False, chat=t_['chat']); assert ask_over(t2_['run'])['text'] == 'Said 2.' and t2_['chat'] == t_['chat'] and ask_state(t2_['run'])['chat'] == t_['chat']; _t.sleep(0.2); assert len(ops_all()) == n_ops
+def settled_ops():  # (the count once the stopped run above, and the mode, have been kept: a slow machine keeps them later)
+    n = -1
+    for _ in range(50):
+        m = len(ops_all())
+        if m == n: return m
+        n = m; _t.sleep(0.3)
+    return n
+n_ops = settled_ops(); SCRIPT['f'] = lambda m, b: (f"Said {sum(x['role'] == 'user' for x in m)}.", []); t_ = ask_(prompt='Just now', keep=False); assert ask_over(t_['run'])['text'] == 'Said 1.'
+t2_ = ask_(prompt='And now', keep=False, chat=t_['chat']); assert ask_over(t2_['run'])['text'] == 'Said 2.' and t2_['chat'] == t_['chat'] and ask_state(t2_['run'])['chat'] == t_['chat']; _t.sleep(0.2); assert len(ops_all()) == n_ops, ops_all()[n_ops:]
 # a picture put first, and a file the asking app may read: the picture one of askcat's own files in the chat; the file's text before the question (no node of its kept)
 pic_ = c.put('/api/notes/_ask/files', content=PNG, headers={'content-type': 'image/png'}).json()['file']; assert c.put('/api/other/_ask/files', content=b'x', headers={'content-type': 'text/plain'}).status_code == 415
 assert ask_('other', prompt='x', context=[{'kind': 'picture', 'file': pic_}]).status_code == 404  # (another app's picture)
