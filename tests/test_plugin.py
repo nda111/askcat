@@ -634,7 +634,7 @@ def ops_all(): return [json.loads(r['body']) for r in plugin._db().q("select bod
 def ops_of(kind): return [o for o in ops_all() if o.get('k') == kind]
 def put(*bodies): c.post('/api/askcat/sync/ops', json={'device': 't', 'ops': [{'id': secrets.token_hex(8), 'body': b} for b in bodies]}).raise_for_status()
 # how much is read at once: said with every request, the same for a model whatever it's for, no more than its own most; the setting's, if set
-assert WINDOWS and {n for m, n in WINDOWS if m == 'small-1'} == {16000} and {n for m, n in WINDOWS if m == 'big-2'} <= {32768, 8192}, set(WINDOWS)
+assert WINDOWS and {n for m, n in WINDOWS if m == 'small-1'} == ({16000} if plugin._gpu and plugin._gpu[0] >= plugin.GPU_ROOMY else {8192}) and {n for m, n in WINDOWS if m == 'big-2'} <= {32768, 8192}, set(WINDOWS)
 os.environ['ASKCAT_CONTEXT'] = '4096'; said_to('ollama/small-1'); assert WINDOWS[-1] == ('small-1', 4096)
 # a chat longer than that: its oldest exchanges left out, whole, never the system's words nor the newest question; said so
 def run_(messages, model='ollama/small-1', **more):
