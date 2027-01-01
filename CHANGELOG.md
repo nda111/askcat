@@ -3,6 +3,12 @@
 What changed in each release of askcat. Its web app, its plugin for the server (`askcat-server`), its MCP server and its command have one
 version together.
 
+## 1.0.1 (2027-01-01)
+
+- **A server on Windows loads askcat.** askcat's plugin no longer fails to start where the system has no file locks of Linux's kind:
+  chat and the apps' tools work there, and the sandbox, MCP servers that are programs, and the GPU's lanes between several servers say
+  what they can't do instead.
+
 ## 1.0.0 (2027-01-01)
 
 The first release of askcat: LLMs on your own CSW Studio server, for everyone who has an account there.

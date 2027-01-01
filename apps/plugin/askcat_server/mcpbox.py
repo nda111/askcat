@@ -23,7 +23,10 @@ npm: the dependencies are resolved first with nothing run (`npm install --packag
 --ignore-scripts`, git turned off). PyPI: uv, ready-made wheels from the one index; uv itself refuses a dependency given by its URL."""
 import asyncio
 import contextlib
-import fcntl
+try:
+    import fcntl
+except ImportError:  # (Windows: no file locks between processes; this server's own thread locks still hold)
+    fcntl = None
 import hashlib
 import json
 import os
@@ -271,11 +274,13 @@ def _held(home: Path):
     with lock:
         home.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with open(home.parent / f'{home.name}.lock', 'a') as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
+            if fcntl:
+                fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 yield
             finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
+                if fcntl:
+                    fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def looked(uid) -> None:

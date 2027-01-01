@@ -9,7 +9,10 @@ number for a GPU and the minor number of its /dev/nvidiaN can differ: they're ma
 /proc/driver/nvidia/gpus/<bus>/information, never by their order."""
 import ctypes
 import re
-import fcntl
+try:
+    import fcntl
+except ImportError:  # (Windows: no file locks between processes; this server's own thread locks still hold)
+    fcntl = None
 import os
 import shutil
 import subprocess
@@ -271,12 +274,13 @@ class Gate:
             return None
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
-            fd = os.open(self.folder / f"gpu-{re.sub(r'[^A-Za-z0-9_-]', '_', key)[:80]}.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            fd = os.open(self.folder / f"gpu-{re.sub(r'[^A-Za-z0-9_-]', '_', key)[:80]}.lock", os.O_RDWR | os.O_CREAT | getattr(os, 'O_CLOEXEC', 0), 0o600)
         except OSError:
             lk.release()
             raise
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if fcntl:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return fd
         except BlockingIOError:
             os.close(fd)
@@ -285,7 +289,8 @@ class Gate:
 
     def _let(self, key: str, fd: int):
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            if fcntl:
+                fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
             self._lock(key).release()

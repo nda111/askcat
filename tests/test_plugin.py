@@ -2059,4 +2059,20 @@ assert not plugin.app.core.db.one('select 1 from askcat_keys where provider_id =
 assert FAKE_KEY not in json.dumps([dict(r) for r in plugin.app.core.db.q('select * from events')])
 
 web = plugin._web(); assert web is None or (web / 'index.html').is_file(), web
+# (1.0.1) where there are no file locks of Linux's kind (Windows: no fcntl, no resource), the plugin is still loaded, and a GPU lane still taken
+import subprocess as _sp_
+_win = _sp_.run([sys.executable, '-c', '''
+import sys, importlib.abc, tempfile
+class No(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.split('.')[0] in ('fcntl', 'resource'): raise ImportError(name)
+for m in ('fcntl', 'resource'): sys.modules.pop(m, None)
+sys.meta_path.insert(0, No())
+import askcat_server.plugin, askcat_server.mcpbox as mb, askcat_server.gpu as gpu
+from pathlib import Path
+d = Path(tempfile.mkdtemp()); g = gpu.Gate(d); fd = g._try('k'); assert fd is not None and g._try('k') is None; g._let('k', fd)
+with mb._held(d / 'env'): pass
+print('ok')'''], capture_output=True, text=True, timeout=120)
+assert _win.stdout.strip() == 'ok', _win.stderr[-2000:]
+
 print('all passed' + ('' if web else ' (not built: no pages looked at)'))

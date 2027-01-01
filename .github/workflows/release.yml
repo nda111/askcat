@@ -109,8 +109,29 @@ jobs:
             dist/*
             notes.md
 
-  release:
+  windows:
+    # (a server on Windows loads the plugin too: chat and the apps' tools; the sandbox, MCP programs and GPU lanes say what they can't do)
     needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: askcat-${{ needs.build.outputs.version }}
+          path: built
+      - uses: astral-sh/setup-uv@v6
+      - name: The plugin's wheel, imported on Windows
+        shell: bash
+        run: |
+          uv venv --python 3.13 win
+          corecat=$(grep -o 'https://github.com/nda111/corecat/releases/download/[^"]*\.whl' pyproject.toml | head -1)
+          uv pip install --python win "corecat-server @ $corecat" built/dist/askcat_server-*.whl
+          win/Scripts/python -c "import askcat_server.plugin, askcat_server.gpu, askcat_server.mcpbox, askcat_server.sandbox; print('askcat_server.plugin imported')"
+
+  release:
+    needs: [build, windows]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish == true
     runs-on: ubuntu-24.04
     permissions:
