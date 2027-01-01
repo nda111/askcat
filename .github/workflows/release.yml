@@ -146,6 +146,7 @@ jobs:
             ASKCAT_BUILT="$built" npm run build -w @askcat/web
             rm "built/dist/$name"
             uv build --wheel apps/plugin -o built/dist
+            rm -f built/dist/.gitignore  # (uv puts one in the folder it builds into: not a release file)
             rm -r kept-wheel
           else
             echo "$TAG has no $name: compared as built"
